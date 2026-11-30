@@ -163,6 +163,14 @@ Linking instead of skipping:
 - A thread rename retags the agent's points although their transcript did not change (the link is part of the offset record).
 - `ai log <thread id> --remote` returns every turn of a thread across providers, ordered by time. `--t3-thread` on `ai history`/`ai search` was not added: both command functions are on the size baseline and may not grow, and splitting them is a separate change.
 
+Live result (this machine's points; no other host had published yet):
+
+- The dry run listed 15 T3 threads, 15,961 points, as `would remove`, three of them keeping points of their own (6,012, 4,585 and 206: parts run by agents whose transcripts are not here). The real pass removed exactly those and republished 377 Claude conversations and 114 T3 threads.
+- claude 306,946 → 313,787, of which 160,508 are `role: tool` (117,428 `Bash`, 27,355 `Edit`, 12,397 `Read`, 6,433 `Write`); before, none were. t3 35,081 → 29,923 (−15,961 removed, +10,803 kept parts republished). antigravity 179,610 and codex 1,111 unchanged. Collection 522,748 → 524,431.
+- `ai ingest verify`: claude 370 ok, 6 empty, 0 stale, 0 missing (one conversation incomplete by two points — the session doing this work, still growing); t3 117 ok, 12 empty (wholly covered), 0 stale, stored 29,923 = expected.
+- `t3_thread_id` is indexed (keyword) on `ai_history`, still the only collection, no aliases. Filtering on it returns both providers where a thread is split (the main thread: 6,012 `t3` + 2,205 `claude`), only `claude` for a wholly covered thread, only `t3` for an Antigravity-driven one. 6,313 Claude points are tagged; no `t3` point lacks the tag. A phrase from a covered thread matches under `claude` and not under `t3`.
+- About 50,000 older `claude` points belong to sessions with no transcript on this machine any more. They were not touched; `ai ingest --cleanup --dry-run` lists them.
+
 Shared collection (a second machine now publishes into `ai_history`):
 
 - `ai ingest --cleanup` and `ai ingest verify` enumerated every session in the collection and called those with no local conversation orphans — which is every session another machine published. Orphan search, cleanup deletes and the thread replacement above are now restricted to points carrying this machine's hostname. `TestCleanupLeavesAnotherMachinesSessionsAlone`.
