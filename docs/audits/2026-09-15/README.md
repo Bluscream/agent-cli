@@ -176,6 +176,14 @@ Shared collection (a second machine now publishes into `ai_history`):
 - `ai ingest --cleanup` and `ai ingest verify` enumerated every session in the collection and called those with no local conversation orphans — which is every session another machine published. Orphan search, cleanup deletes and the thread replacement above are now restricted to points carrying this machine's hostname. `TestCleanupLeavesAnotherMachinesSessionsAlone`.
 - Still shared: point ids do not include the hostname, so two machines holding the same session file would overwrite each other's points for it.
 
+## Several Claude config dirs on one machine (2026-11-30, NAS)
+
+The NAS's T3 container runs agents under several Claude config dirs (`~/.claude_cpa`, `~/.claude_alt`, `~/.t3/agents/.claude`). One `ai ingest` per dir meant T3's coverage check only saw its own process's Claude transcripts: 109 of 111 linked T3 threads had their transcript in `.claude_cpa`, so the `main` watcher published them under `t3` in full as well.
+
+- `AI_CLAUDE_EXTRA_PROJECTS` (PATH-style list) adds projects directories read alongside `~/.claude/projects` by the listing, `TranscriptRoots` (so `--watch` watches them) and `findTranscript` (so `purge` also finds transcripts there). The summary cache spans all of them in one begin/finish, so one directory's entries are not pruned by another. `TestExtraProjectsDirsAreListedAndRooted`, `TestExtraProjectsUnsetIsHomeOnly`.
+- A session id that exists in two directories is listed once (the later directory wins); point ids are per session, so publishing it from one process is what keeps the points single.
+- Memories and the busy check still read only `~/.claude/projects`.
+
 ## Remaining work, in order
 
 ### Data mutations and recovery
