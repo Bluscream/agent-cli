@@ -82,6 +82,7 @@ func NewWatcher(cfg *Config, opts Options, debounce time.Duration) (*Watcher, er
 		return nil, fmt.Errorf("creating file watcher: %w", err)
 	}
 
+	opts.sent = newSentPoints()
 	w := &Watcher{cfg: cfg, opts: opts, debounce: debounce, notify: notify, prefixes: map[string]string{}}
 	for _, root := range roots {
 		if err := w.addRoot(root); err != nil {

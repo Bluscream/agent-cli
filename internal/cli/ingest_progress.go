@@ -79,8 +79,14 @@ func (p *ingestProgress) conversationLine(r ingest.ConversationResult) string {
 	if p.dryRun {
 		verb = yellow.Sprint("would")
 	}
+	points := fmt.Sprintf("%6d pts", r.Points)
+	if r.Unchanged > 0 {
+		// A watch re-reads a live conversation every pass but sends only what
+		// is new; saying "7763 pts" for five new turns would misreport the work.
+		points = fmt.Sprintf("%6d of %d pts", r.Points-r.Unchanged, r.Points)
+	}
 	return fmt.Sprintf("  %s %-11s %.8s  %s  %s",
-		verb, r.Provider, r.ID, faint(fmt.Sprintf("%6d pts", r.Points)), truncateCell(r.Title, 52))
+		verb, r.Provider, r.ID, faint(points), truncateCell(r.Title, 52))
 }
 
 func (p *ingestProgress) drawBar(event ingest.ProgressEvent) {

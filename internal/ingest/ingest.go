@@ -19,6 +19,9 @@ type Options struct {
 	NoRedact bool // disable automatic redaction of sensitive data
 	// OnProgress, when set, is called once per conversation as the pass runs.
 	OnProgress func(ProgressEvent)
+	// sent, when set, carries what earlier passes of the same process stored,
+	// so a pass sends only what changed. A watch sets it; one-shot runs do not.
+	sent *sentPoints
 }
 
 // ProgressEvent reports one conversation's outcome and how far the pass has got.
@@ -46,8 +49,11 @@ type ConversationResult struct {
 	ID       string `json:"id"`
 	Title    string `json:"title"`
 	Points   int    `json:"points"`
-	Skipped  bool   `json:"skipped"`
-	Error    string `json:"error,omitempty"`
+	// Unchanged is how many of Points were already stored as they are and so
+	// were not sent again. Only a watch, which remembers its own writes, has any.
+	Unchanged int    `json:"unchanged_points,omitempty"`
+	Skipped   bool   `json:"skipped"`
+	Error     string `json:"error,omitempty"`
 	// DuplicateOf names the conversation that also holds this one's turns, as
 	// "provider:id". Set only on a conversation whose stored points were
 	// removed (or, in a dry run, would be) because that copy is canonical.
@@ -224,10 +230,16 @@ func ingestOne(
 		return out
 	}
 
-	if err := client.Upsert(ctx, cfg.Collection, points); err != nil {
+	pending := points
+	if !opts.Force {
+		pending = opts.sent.pending(key, points)
+	}
+	if err := client.Upsert(ctx, cfg.Collection, pending); err != nil {
 		out.Error = err.Error()
 		return out
 	}
+	opts.sent.stored(key, points)
+	out.Unchanged = len(points) - len(pending)
 	store.record(key, cfg.Collection, summary.UpdatedAt, summary.TotalSizeBytes, len(points))
 	return out
 }
@@ -259,7 +271,7 @@ func applyResult(result *Result, detail ConversationResult) {
 		result.Skipped++
 	default:
 		result.Published++
-		result.Points += detail.Points
+		result.Points += detail.Points - detail.Unchanged
 	}
 
 	// Skipped conversations are the common case; recording them would bury the
