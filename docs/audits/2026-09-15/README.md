@@ -183,6 +183,7 @@ The NAS's T3 container runs agents under several Claude config dirs (`~/.claude_
 - `AI_CLAUDE_EXTRA_PROJECTS` (PATH-style list) adds projects directories read alongside `~/.claude/projects` by the listing, `TranscriptRoots` (so `--watch` watches them) and `findTranscript` (so `purge` also finds transcripts there). The summary cache spans all of them in one begin/finish, so one directory's entries are not pruned by another. `TestExtraProjectsDirsAreListedAndRooted`, `TestExtraProjectsUnsetIsHomeOnly`.
 - A session id that exists in two directories is listed once (the later directory wins); point ids are per session, so publishing it from one process is what keeps the points single.
 - Memories and the busy check still read only `~/.claude/projects`.
+- Live result on the NAS (`hostname=nas`, one watcher reading all three Claude dirs, the others `--provider codex`): the dry run listed 109 T3 threads, 25,295 points, as superseded (927 of their own points kept), which was exactly the set from a separate count by `session_id`. The real pass removed them. t3 25,591 → 1,223, claude 28,319 unchanged, total 53,910 → 29,542. The remaining `t3` hits of a phrase from a covered thread are T3's own items (background-command notices, messages typed into the thread), which no transcript holds.
 
 ## Remaining work, in order
 
