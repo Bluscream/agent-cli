@@ -7,11 +7,15 @@ usage() {
 Usage: scripts/build.sh [--deploy] [--help]
 
 Check formatting, modules, vet, Staticcheck, race/debug tests (on the host),
-release/debug builds, binary vulnerabilities, and isolated CLI smoke tests.
---deploy atomically installs the validated release executable.
+release/debug builds (Linux, plus a Windows amd64 ai.exe with its own vet),
+binary vulnerabilities, and isolated CLI smoke tests.
+--deploy atomically installs the validated Linux executable, and ai.exe into
+WINBINDIR when that directory exists.
 
 Environment:
   BINDIR        Install directory (default: ${PREFIX:-$HOME/.local}/bin)
+  WINBINDIR     ai.exe install directory, skipped if absent
+                (default: /run/media/system/Data/Scripts)
   GOTOOLCHAIN   Go toolchain (default: go1.26.11)
   VERSION       Override version (default: git describe, including dirty state)
 
@@ -103,7 +107,10 @@ run race-tests host_tests release
 run debug-tests host_tests debug
 run release-build go build -trimpath -ldflags "-s -w -X agentcli.local/ai/internal/cli.Version=$version" -o "$work/ai" ./cmd/ai
 run debug-build go build -trimpath -tags debug -ldflags "-X agentcli.local/ai/internal/cli.Version=$version-debug" -o "$work/ai-debug" ./cmd/ai
+run windows-vet env GOOS=windows GOARCH=amd64 go vet ./...
+run windows-build env GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w -X agentcli.local/ai/internal/cli.Version=$version" -o "$work/ai.exe" ./cmd/ai
 run vulnerabilities go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 -mode=binary "$work/ai"
+run windows-vulnerabilities go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 -mode=binary "$work/ai.exe"
 run secrets go run github.com/zricethezav/gitleaks/v8@v8.24.0 detect --source . -v
 run smoke python3 scripts/smoke.py "$work/ai" "$work/ai-debug"
 run shell-syntax bash -n scripts/build.sh
@@ -111,6 +118,7 @@ run shell-syntax bash -n scripts/build.sh
 # Promote only verified artifacts. Staging under bin keeps renames on one filesystem.
 mv -f -- "$work/ai" "$root/bin/ai"
 mv -f -- "$work/ai-debug" "$root/bin/ai-debug"
+mv -f -- "$work/ai.exe" "$root/bin/ai.exe"
 if "$deploy"; then
   step=deploy
   bindir=${BINDIR:-${PREFIX:-$HOME/.local}/bin}
@@ -121,5 +129,16 @@ if "$deploy"; then
   mv -f -- "$install_tmp" "$bindir/ai"
   install_tmp=
   printf 'PASS: deployed %s/ai\n' "$bindir" | tee -a "$summary"
+  winbindir=${WINBINDIR:-/run/media/system/Data/Scripts}
+  if [[ -d $winbindir ]]; then
+    # Same-directory temp + rename, so Windows never sees a half-written ai.exe.
+    install_tmp=$(mktemp "$winbindir/.ai-exe-install-XXXXXX")
+    install -m 0755 "$root/bin/ai.exe" "$install_tmp"
+    mv -f -- "$install_tmp" "$winbindir/ai.exe"
+    install_tmp=
+    printf 'PASS: deployed %s/ai.exe\n' "$winbindir" | tee -a "$summary"
+  else
+    printf 'SKIP: %s not present, ai.exe not deployed\n' "$winbindir" | tee -a "$summary"
+  fi
 fi
 printf '\nAll gates passed. Summary: %s\n' "$summary"

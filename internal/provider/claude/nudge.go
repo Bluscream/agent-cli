@@ -6,8 +6,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 
+	"agentcli.local/ai/internal/proc"
 	"agentcli.local/ai/internal/provider"
 )
 
@@ -72,7 +72,7 @@ func StartNudgeMacro() error {
 	}
 
 	cmd := exec.Command("python3", script)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	proc.Detach(cmd)
 	return cmd.Start()
 }
 
