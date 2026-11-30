@@ -41,7 +41,7 @@ func discoverLocalSecrets() []string {
 	ignoredValues := map[string]struct{}{
 		"true": {}, "false": {}, "192.168.2.1": {}, "192.168.2.11": {}, "192.168.2.10": {},
 		"192.168.2.4": {}, "sysadmin": {}, "root": {}, "bazzite": {}, "ai_history": {},
-		"ai_history_v2": {}, "none": {}, "null": {}, "localhost": {}, "127.0.0.1": {},
+		"none": {}, "null": {}, "localhost": {}, "127.0.0.1": {},
 	}
 
 	scanUserIdentity(seen)

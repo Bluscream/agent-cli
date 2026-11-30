@@ -101,6 +101,7 @@ Splitting the 34 baselined functions — mostly cobra constructors whose `RunE` 
 - `ingest --watch` debounce was trailing-only, so a file written more often than the debounce (the T3 database while any reply streams) postponed every pass indefinitely. A burst may now postpone a pass by at most 12 debounces; `TestWatchPassesDuringContinuousWrites` fails without this.
 - `scripts/systemd/ai-ingest.service` runs `ai ingest --watch` as a user service.
 - Gate: the vulnerability step began failing on advisories published after the last build (Go stdlib html/template, net/http, crypto/x509; `golang.org/x/text` v0.39.0). The toolchain pin moved to go1.26.11 and x/text to v0.41.0; the step was not relaxed.
+- Qdrant consolidated to one collection, `ai_history` (the default): the former alias was dropped, the versioned collection it pointed at was restored from a snapshot under the real name (498,490 points and all nine payload indexes verified), then deleted. Its name was removed from the redaction allowlist.
 - Live check: the first ingest published 127 threads / 5,618 points (collection 490,956 → 496,574, `provider=t3` count 5,618) and an immediate rerun skipped all 127.
 
 ## Remaining work, in order

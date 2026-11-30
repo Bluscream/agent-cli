@@ -259,7 +259,7 @@ ai ingest status               # destination health and local offset state
 | Variable | Purpose |
 | :--- | :--- |
 | `AI_INGEST_QDRANT_URL` | Qdrant endpoint. **Required** — also the on/off switch. |
-| `AI_INGEST_COLLECTION` | Collection name (default `ai_history_v2`). |
+| `AI_INGEST_COLLECTION` | Collection name (default `ai_history`). |
 | `AI_INGEST_QDRANT_API_KEY` | Sent as the `api-key` header when set. |
 | `AI_INGEST_HOSTNAME` | Recorded on each point; defaults to the system hostname. |
 | `AI_INGEST_OFFSETS` | Offset store path (default `~/.cache/agent-cli/ingest-offsets.json`). |
