@@ -346,6 +346,7 @@ Qdrant's full-text index, so `ai search --pattern` (regex) is local-only and
 ```bash
 scripts/build.sh             # Full validation; writes bin/ai and bin/ai-debug
 scripts/build.sh --deploy    # Same gates, then atomically installs ~/.local/bin/ai
+                             # and ai.exe into /run/media/system/Data/Scripts (WINBINDIR)
 ```
 
 Run this after changes. It checks formatting, module checksums, vet, pinned
@@ -355,6 +356,11 @@ executables run on the host so a containerized Go launcher cannot silently skip
 SQLite integration tests. Skipped tests fail the build.
 
 Requires Bash, Go, Git, Python 3, SQLite 3, `timeout`, and `install`. The default
+`ai.exe` (Windows amd64) is cross-compiled and vetted by the same gate. On
+Windows it reads each provider's data under `%USERPROFILE%`, i.e. the Windows
+installs; process status (`ai status`) relies on Linux `/proc` and reports
+nothing there, and the Codex and T3 providers need `sqlite3.exe` on PATH.
+
 Go toolchain is pinned to `go1.26.11`; first use may download it and analysis tools.
 Use `BINDIR` to choose the install directory and `VERSION` to override the Git
 revision label. Logs and `summary.txt` are under `bin/build-logs/`. Failed checks
