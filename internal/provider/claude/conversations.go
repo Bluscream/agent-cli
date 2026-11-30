@@ -22,7 +22,38 @@ func (p *ClaudeProvider) ListConversations(opts provider.HistoryOptions) ([]prov
 
 	convos := make(map[string]*provider.ConversationSummary)
 
-	// 1. Scan ~/.claude/projects/**/*.jsonl
+	scanTranscripts(projectsDir, convos)
+	mergeSessionIndex(sessionsDir, convos)
+
+	var results []provider.ConversationSummary
+	for _, c := range convos {
+		if !opts.Since.IsZero() && c.UpdatedAt.Before(opts.Since) {
+			continue
+		}
+		if opts.Search != "" && !strings.Contains(strings.ToLower(c.Title), strings.ToLower(opts.Search)) && !idutil.Match(opts.Search, c.ID) {
+			continue
+		}
+		results = append(results, *c)
+	}
+
+	sort.Slice(results, func(i, j int) bool {
+		return results[i].UpdatedAt.After(results[j].UpdatedAt)
+	})
+
+	if opts.Last && len(results) > 0 {
+		results = results[:1]
+	} else if opts.Limit > 0 && len(results) > opts.Limit {
+		results = results[:opts.Limit]
+	}
+
+	return results, nil
+}
+
+// scanTranscripts adds one summary per transcript under
+// ~/.claude/projects/**/*.jsonl.
+func scanTranscripts(projectsDir string, convos map[string]*provider.ConversationSummary) {
+	cache := loadSummaryCache()
+	cache.begin()
 	_ = filepath.Walk(projectsDir, func(path string, fi os.FileInfo, err error) error {
 		if err != nil || fi.IsDir() || !strings.HasSuffix(path, ".jsonl") {
 			return nil
@@ -32,12 +63,16 @@ func (p *ClaudeProvider) ListConversations(opts provider.HistoryOptions) ([]prov
 		dirName := filepath.Base(filepath.Dir(path))
 		wsDir := unescapeWorkspacePath(dirName)
 
-		summary := parseClaudeTranscript(path, sessionID, wsDir, fi)
-		convos[sessionID] = summary
+		convos[sessionID] = cache.summary(path, sessionID, wsDir, fi)
 		return nil
 	})
+	cache.finish()
+}
 
-	// 2. Scan ~/.config/Claude/claude-code-sessions/**/*.json
+// mergeSessionIndex folds in ~/.config/Claude/claude-code-sessions/**/*.json:
+// a title and model for a transcript already listed, or a conversation of its
+// own for a session that has no transcript.
+func mergeSessionIndex(sessionsDir string, convos map[string]*provider.ConversationSummary) {
 	_ = filepath.Walk(sessionsDir, func(path string, fi os.FileInfo, err error) error {
 		if err != nil || fi.IsDir() || !strings.HasSuffix(path, ".json") {
 			return nil
@@ -91,7 +126,7 @@ func (p *ClaudeProvider) ListConversations(opts provider.HistoryOptions) ([]prov
 				}
 
 				convos[id] = &provider.ConversationSummary{
-					Provider:       p.Name(),
+					Provider:       "claude",
 					ID:             id,
 					Title:          title,
 					MessagesCount:  provider.CountUnknown,
@@ -112,29 +147,6 @@ func (p *ClaudeProvider) ListConversations(opts provider.HistoryOptions) ([]prov
 		}
 		return nil
 	})
-
-	var results []provider.ConversationSummary
-	for _, c := range convos {
-		if !opts.Since.IsZero() && c.UpdatedAt.Before(opts.Since) {
-			continue
-		}
-		if opts.Search != "" && !strings.Contains(strings.ToLower(c.Title), strings.ToLower(opts.Search)) && !idutil.Match(opts.Search, c.ID) {
-			continue
-		}
-		results = append(results, *c)
-	}
-
-	sort.Slice(results, func(i, j int) bool {
-		return results[i].UpdatedAt.After(results[j].UpdatedAt)
-	})
-
-	if opts.Last && len(results) > 0 {
-		results = results[:1]
-	} else if opts.Limit > 0 && len(results) > opts.Limit {
-		results = results[:opts.Limit]
-	}
-
-	return results, nil
 }
 
 func (p *ClaudeProvider) GetConversation(id string) (*provider.ConversationDetail, error) {
@@ -167,6 +179,17 @@ func (p *ClaudeProvider) GetConversation(id string) (*provider.ConversationDetai
 	return detail, nil
 }
 
+// ReadTurns implements provider.TurnReader: the transcript is read straight
+// from the path the listing already found.
+func (p *ClaudeProvider) ReadTurns(summary provider.ConversationSummary) ([]provider.TurnInfo, error) {
+	path := summary.TranscriptPath
+	if path == "" {
+		path = findTranscript(summary.ID)
+	}
+	turns, _ := readClaudeTurns(path, 0)
+	return turns, nil
+}
+
 func (p *ClaudeProvider) AuditConversation(id string) (*provider.AuditDossier, error) {
 	return provider.Audit(p, id)
 }
@@ -190,6 +213,30 @@ func unescapeWorkspacePath(escaped string) string {
 	return "/" + strings.ReplaceAll(trimmed, "-", "/")
 }
 
+// firstText returns a record's text: its own content or text field, or
+// otherwise the message's string content or first text block.
+func firstText(content, text string, message any) string {
+	if content != "" {
+		return content
+	}
+	if text != "" {
+		return text
+	}
+	switch v := message.(type) {
+	case string:
+		return v
+	case []any:
+		for _, item := range v {
+			if m, ok := item.(map[string]any); ok && m["type"] == "text" {
+				if txt, ok := m["text"].(string); ok {
+					return txt
+				}
+			}
+		}
+	}
+	return ""
+}
+
 func parseClaudeTranscript(path, sessionID, wsDir string, fi os.FileInfo) *provider.ConversationSummary {
 	summary := &provider.ConversationSummary{
 		Provider:       "claude",
@@ -209,8 +256,11 @@ func parseClaudeTranscript(path, sessionID, wsDir string, fi os.FileInfo) *provi
 	}
 	defer f.Close()
 
+	// The buffer starts small and grows to the 5 MB line limit only when a
+	// record needs it. Starting at 1 MB read at least that much of every
+	// transcript just to find a title that is usually in the first few KB.
 	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 1024*1024), 5*1024*1024)
+	scanner.Buffer(make([]byte, 64*1024), 5*1024*1024)
 
 	stepCount := 0
 	for scanner.Scan() {
@@ -258,25 +308,7 @@ func parseClaudeTranscript(path, sessionID, wsDir string, fi os.FileInfo) *provi
 
 		isUser := (obj.Type == "user" || obj.Role == "user" || obj.Message.Role == "user")
 		if isUser && summary.Title == fmt.Sprintf("Claude %.8s", sessionID) {
-			contentStr := obj.Content
-			if contentStr == "" {
-				contentStr = obj.Text
-			}
-			if contentStr == "" {
-				switch v := obj.Message.Content.(type) {
-				case string:
-					contentStr = v
-				case []any:
-					for _, item := range v {
-						if m, ok := item.(map[string]any); ok && m["type"] == "text" {
-							if txt, ok := m["text"].(string); ok {
-								contentStr = txt
-								break
-							}
-						}
-					}
-				}
-			}
+			contentStr := firstText(obj.Content, obj.Text, obj.Message.Content)
 			title := provider.CleanTitle(contentStr)
 			if title != "" {
 				summary.Title = title

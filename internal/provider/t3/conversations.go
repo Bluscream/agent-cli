@@ -2,6 +2,7 @@ package t3
 
 import (
 	"os"
+	"sort"
 	"strings"
 
 	"agentcli.local/ai/internal/idutil"
@@ -10,7 +11,8 @@ import (
 )
 
 // threadRow is one T3 thread with the aggregates ingestion needs to decide
-// whether it changed: the newest message time and the total message text size.
+// whether it changed: the newest message time, the total message text size and
+// the number of turn items (tool calls, reasoning).
 type threadRow struct {
 	ID        string `json:"id"`
 	Title     string `json:"title"`
@@ -21,10 +23,15 @@ type threadRow struct {
 	LastMsgAt string `json:"last_msg_at"`
 	Messages  int    `json:"messages"`
 	TextBytes int64  `json:"text_bytes"`
+	Items     int64  `json:"items"`
 }
 
 // threadsQuery lists live threads. The workspace is the thread's worktree when
 // it has one, otherwise its project's root. Deleted threads are left out.
+//
+// Items are counted rather than measured: the count comes straight from an
+// index, while any aggregate over the item payloads reads the bulk of a
+// database that reaches a gigabyte.
 const threadsQuery = `
 SELECT t.thread_id AS id,
        t.title AS title,
@@ -34,7 +41,9 @@ SELECT t.thread_id AS id,
        t.updated_at AS updated_at,
        COALESCE(MAX(m.updated_at), '') AS last_msg_at,
        COUNT(m.message_id) AS messages,
-       COALESCE(SUM(length(CAST(json_extract(m.payload_json, '$.text') AS BLOB))), 0) AS text_bytes
+       COALESCE(SUM(length(CAST(json_extract(m.payload_json, '$.text') AS BLOB))), 0) AS text_bytes,
+       (SELECT COUNT(*) FROM orchestration_v2_projection_turn_items i
+         WHERE i.thread_id = t.thread_id) AS items
 FROM orchestration_v2_projection_threads t
 LEFT JOIN projection_projects p ON p.project_id = t.project_id
 LEFT JOIN orchestration_v2_projection_messages m ON m.thread_id = t.thread_id
@@ -43,13 +52,14 @@ GROUP BY t.thread_id
 ORDER BY t.updated_at DESC;`
 
 type messageRow struct {
+	ID        string `json:"id"`
 	Role      string `json:"role"`
 	Text      string `json:"text"`
 	CreatedAt string `json:"created_at"`
 }
 
 const messagesQuery = `
-SELECT role, COALESCE(json_extract(payload_json, '$.text'), '') AS text, created_at
+SELECT message_id AS id, role, COALESCE(json_extract(payload_json, '$.text'), '') AS text, created_at
 FROM orchestration_v2_projection_messages
 WHERE thread_id = ?
 ORDER BY created_at, rowid;`
@@ -61,11 +71,14 @@ func (r threadRow) summary() provider.ConversationSummary {
 		updated = last
 	}
 	return provider.ConversationSummary{
-		Provider:       "t3",
-		ID:             r.ID,
-		Title:          r.Title,
-		MessagesCount:  r.Messages,
-		TotalSizeBytes: r.TextBytes,
+		Provider:      "t3",
+		ID:            r.ID,
+		Title:         r.Title,
+		MessagesCount: r.Messages,
+		// Not a byte count once items are added, but it is only ever compared
+		// for change: a new tool call must re-ingest the thread even when no
+		// message text moved.
+		TotalSizeBytes: r.TextBytes + r.Items,
 		CreatedAt:      provider.ParseTimestamp(r.CreatedAt),
 		UpdatedAt:      updated,
 		WorkspaceDir:   r.Workspace,
@@ -102,34 +115,28 @@ func (p *Provider) ListConversations(opts provider.HistoryOptions) ([]provider.C
 			continue
 		}
 		results = append(results, s)
-		if opts.Limit > 0 && len(results) >= opts.Limit {
-			break
-		}
+	}
+	// The query orders by the thread row, but a streamed reply moves only the
+	// message's timestamp, so the newest activity is known only after merging.
+	sort.SliceStable(results, func(i, j int) bool { return results[i].UpdatedAt.After(results[j].UpdatedAt) })
+	if opts.Last && len(results) > 1 {
+		results = results[:1]
+	} else if opts.Limit > 0 && len(results) > opts.Limit {
+		results = results[:opts.Limit]
 	}
 	return results, nil
 }
 
-// GetConversation reads every message of one thread, resolving short IDs.
+// GetConversation reads one thread's messages, reasoning and tool executions,
+// resolving short IDs.
 func (p *Provider) GetConversation(id string) (*provider.ConversationDetail, error) {
 	summary, err := provider.Find(p, id)
 	if err != nil {
 		return nil, err
 	}
-	if summary == nil {
-		return nil, nil
-	}
-	var rows []messageRow
-	if err := sqlite.Query(dbPath(), messagesQuery, &rows, summary.ID); err != nil {
+	turns, err := readTurns(summary.ID)
+	if err != nil {
 		return nil, err
-	}
-	turns := make([]provider.TurnInfo, 0, len(rows))
-	for i, row := range rows {
-		turns = append(turns, provider.TurnInfo{
-			StepIndex: i,
-			Role:      row.Role,
-			Content:   row.Text,
-			Timestamp: provider.ParseTimestamp(row.CreatedAt),
-		})
 	}
 	initial, last := provider.Endpoints(turns)
 	return &provider.ConversationDetail{

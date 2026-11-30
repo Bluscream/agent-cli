@@ -1,8 +1,12 @@
 package sqlite
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -29,6 +33,76 @@ func Query(path, stmt string, dest any, args ...string) error {
 	}
 	if err := json.Unmarshal([]byte(data), dest); err != nil {
 		return fmt.Errorf("decode sqlite rows: %w", err)
+	}
+	return nil
+}
+
+// Each runs a read-only statement and hands every row to fn as it is decoded,
+// so a result far larger than any one row is never held in memory whole. Query
+// buffers sqlite3's entire output, then copies it twice more on the way to the
+// decoded slice; for a transcript-sized result that is several times its size.
+//
+// T must be a struct with `json` tags naming the columns. A non-nil error from
+// fn stops the read and is returned.
+func Each[T any](path, stmt string, fn func(T) error, args ...string) error {
+	bound, err := Bind(stmt, args...)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, Binary(), "-readonly", "-json", "-bail", path)
+	cmd.Stdin = strings.NewReader(bound)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return fmt.Errorf("sqlite3 %s: %w", filepath.Base(path), err)
+	}
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("sqlite3 %s: %w", filepath.Base(path), err)
+	}
+
+	decodeErr := decodeRows(stdout, fn)
+	if decodeErr != nil {
+		// Stop sqlite3 rather than wait for output nobody will read.
+		cancel()
+	}
+	waitErr := cmd.Wait()
+	switch {
+	case waitErr != nil && decodeErr == nil:
+		if detail := strings.TrimSpace(stderr.String()); detail != "" {
+			return fmt.Errorf("sqlite3 %s: %w: %s", filepath.Base(path), waitErr, detail)
+		}
+		return fmt.Errorf("sqlite3 %s: %w", filepath.Base(path), waitErr)
+	case decodeErr != nil:
+		if detail := strings.TrimSpace(stderr.String()); detail != "" {
+			return fmt.Errorf("sqlite3 %s: %w: %s", filepath.Base(path), decodeErr, detail)
+		}
+		return decodeErr
+	}
+	return nil
+}
+
+// decodeRows reads sqlite3's -json output, one array of row objects, calling
+// fn per row. An empty result set is no output at all, not an empty array.
+func decodeRows[T any](r io.Reader, fn func(T) error) error {
+	dec := json.NewDecoder(r)
+	if _, err := dec.Token(); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		return fmt.Errorf("decode sqlite rows: %w", err)
+	}
+	for dec.More() {
+		var row T
+		if err := dec.Decode(&row); err != nil {
+			return fmt.Errorf("decode sqlite rows: %w", err)
+		}
+		if err := fn(row); err != nil {
+			return err
+		}
 	}
 	return nil
 }

@@ -40,7 +40,7 @@ type ingestFlags struct {
 }
 
 func registerIngestFlags(cmd *cobra.Command, f *ingestFlags) {
-	cmd.Flags().StringVarP(&f.targetProvider, "provider", "p", "", "Only ingest one provider (antigravity, claude, codex)")
+	cmd.Flags().StringVarP(&f.targetProvider, "provider", "p", "", "Only ingest one provider (antigravity, claude, codex, t3)")
 	cmd.Flags().StringVar(&f.sinceStr, "since", "", "Only ingest conversations updated since duration (e.g. 2w, 1d, 3h)")
 	cmd.Flags().BoolVar(&f.force, "force", false, "Republish conversations even when unchanged since the last pass")
 	cmd.Flags().BoolVar(&f.dryRun, "dry-run", false, "Report what would be published without writing anything")
@@ -173,11 +173,15 @@ func runIngestWatch(cmd *cobra.Command, o *options, cfg *ingest.Config, opts ing
 			fmt.Fprintf(out, "[%s] %s\n", stamp, red.Sprint(err))
 			return
 		}
-		if result.Published == 0 && result.Failed == 0 {
+		if result.Published == 0 && result.Failed == 0 && result.Retired == 0 {
 			return
 		}
 		fmt.Fprintf(out, "[%s] published %d conversations (%d points), %d failed\n",
 			stamp, result.Published, result.Points, result.Failed)
+		if result.Retired > 0 {
+			fmt.Fprintf(out, "[%s] removed %d duplicate conversations (%d points)\n",
+				stamp, result.Retired, result.RemovedPoints)
+		}
 	}
 
 	if err := watcher.Run(cmd.Context()); err != nil {
@@ -211,9 +215,9 @@ func renderIngestResult(o *options, out io.Writer, result *ingest.Result) error 
 		failedCell = red.Sprint(failedCell)
 	}
 
-	publishedLabel, pointsLabel := "Published", "Points sent"
+	publishedLabel, pointsLabel, removedLabel := "Published", "Points sent", "Duplicates removed"
 	if result.DryRun {
-		publishedLabel, pointsLabel = "Would publish", "Points to send"
+		publishedLabel, pointsLabel, removedLabel = "Would publish", "Points to send", "Duplicates to remove"
 	}
 
 	rows := [][2]string{
@@ -224,6 +228,13 @@ func renderIngestResult(o *options, out io.Writer, result *ingest.Result) error 
 		kv("Failed", failedCell),
 		kv(pointsLabel, formatCount(result.Points)),
 		kv("Duration", result.Duration),
+	}
+	if result.Duplicates > 0 {
+		rows = append(rows, kv("Duplicates left out", formatCount(result.Duplicates)))
+	}
+	if result.Retired > 0 {
+		rows = append(rows, kv(removedLabel,
+			fmt.Sprintf("%s (%s points)", formatCount(result.Retired), formatCount(result.RemovedPoints))))
 	}
 	if before, after := result.PointsBefore, result.PointsAfter; before >= 0 && after >= 0 {
 		delta, _ := result.Delta()

@@ -207,6 +207,47 @@ type TranscriptRooter interface {
 	TranscriptRoots() []string
 }
 
+// WatchRoot is one directory whose changes mean transcripts may have changed.
+type WatchRoot struct {
+	Dir string
+	// FilePrefix, when set, narrows the watch to files directly inside Dir
+	// whose name starts with it; subdirectories are then not watched at all.
+	// A provider whose transcripts are one database inside a busy directory
+	// (logs, attachments) needs this, or every log line looks like new history.
+	FilePrefix string
+}
+
+// TranscriptWatcher is an optional capability refining TranscriptRooter for a
+// provider that can say which files under its roots actually matter.
+type TranscriptWatcher interface {
+	WatchRoots() []WatchRoot
+}
+
+// TurnReader is an optional capability: read the turns of a conversation that
+// was just listed, without resolving its id again and without the workspace
+// and artifact inspection GetConversation performs. A caller walking a whole
+// listing (ingestion) would otherwise re-list every conversation once per
+// conversation.
+type TurnReader interface {
+	ReadTurns(summary ConversationSummary) ([]TurnInfo, error)
+}
+
+// OwnedSession names another provider's session that is also recorded, in
+// full, inside a conversation of the provider reporting it.
+type OwnedSession struct {
+	Provider  string // the provider whose transcript duplicates the owner's
+	SessionID string // that provider's conversation id
+	OwnerID   string // the owning conversation's id
+}
+
+// SessionOwner is an optional capability of a provider that drives other
+// agents and keeps its own complete record of what they did (T3 Code running
+// the Claude agent). Publishing both records stores every turn twice, so the
+// owner's copy is treated as canonical and the owned session is skipped.
+type SessionOwner interface {
+	OwnedSessions() ([]OwnedSession, error)
+}
+
 type Provider interface {
 	Name() string
 	DisplayName() string

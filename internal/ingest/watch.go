@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"agentcli.local/ai/internal/provider"
@@ -15,18 +16,36 @@ import (
 // WatchRoots returns the transcript directories of every selected provider that
 // can name them. Providers without the capability are skipped.
 func WatchRoots(providerName string) ([]string, error) {
+	roots, err := watchRoots(providerName)
+	if err != nil {
+		return nil, err
+	}
+	dirs := make([]string, 0, len(roots))
+	for _, root := range roots {
+		dirs = append(dirs, root.Dir)
+	}
+	return dirs, nil
+}
+
+// watchRoots prefers a provider's own account of which files matter, and
+// otherwise watches everything beneath its transcript directories.
+func watchRoots(providerName string) ([]provider.WatchRoot, error) {
 	providers, err := provider.Select(providerName)
 	if err != nil {
 		return nil, err
 	}
 
-	var roots []string
+	var roots []provider.WatchRoot
 	for _, p := range providers {
-		rooter, ok := p.(provider.TranscriptRooter)
-		if !ok {
+		if watcher, ok := p.(provider.TranscriptWatcher); ok {
+			roots = append(roots, watcher.WatchRoots()...)
 			continue
 		}
-		roots = append(roots, rooter.TranscriptRoots()...)
+		if rooter, ok := p.(provider.TranscriptRooter); ok {
+			for _, dir := range rooter.TranscriptRoots() {
+				roots = append(roots, provider.WatchRoot{Dir: dir})
+			}
+		}
 	}
 	return roots, nil
 }
@@ -37,6 +56,9 @@ type Watcher struct {
 	opts     Options
 	debounce time.Duration
 	notify   *fsnotify.Watcher
+	// prefixes holds, per narrowed directory, the file-name prefix an event
+	// must carry to count. Directories watched as whole trees are absent.
+	prefixes map[string]string
 	// OnPass runs after each ingestion pass, including the initial one.
 	OnPass func(*Result, error)
 }
@@ -47,7 +69,7 @@ func NewWatcher(cfg *Config, opts Options, debounce time.Duration) (*Watcher, er
 		return nil, fmt.Errorf("debounce must be positive, got %s", debounce)
 	}
 
-	roots, err := WatchRoots(opts.Provider)
+	roots, err := watchRoots(opts.Provider)
 	if err != nil {
 		return nil, err
 	}
@@ -60,14 +82,38 @@ func NewWatcher(cfg *Config, opts Options, debounce time.Duration) (*Watcher, er
 		return nil, fmt.Errorf("creating file watcher: %w", err)
 	}
 
-	w := &Watcher{cfg: cfg, opts: opts, debounce: debounce, notify: notify}
+	w := &Watcher{cfg: cfg, opts: opts, debounce: debounce, notify: notify, prefixes: map[string]string{}}
 	for _, root := range roots {
-		if err := w.addTree(root); err != nil {
+		if err := w.addRoot(root); err != nil {
 			notify.Close()
 			return nil, err
 		}
 	}
 	return w, nil
+}
+
+// addRoot watches one root: the whole tree, or only the directory itself when
+// the provider named the files that matter.
+func (w *Watcher) addRoot(root provider.WatchRoot) error {
+	if root.FilePrefix == "" {
+		return w.addTree(root.Dir)
+	}
+	dir := filepath.Clean(root.Dir)
+	if err := w.notify.Add(dir); err != nil {
+		return fmt.Errorf("watching %s: %w", dir, err)
+	}
+	w.prefixes[dir] = root.FilePrefix
+	return nil
+}
+
+// relevant reports whether an event is a transcript change, and whether its
+// directory is watched as a tree (so a new subdirectory must be added).
+func (w *Watcher) relevant(name string) (matters, tree bool) {
+	prefix, narrowed := w.prefixes[filepath.Dir(name)]
+	if !narrowed {
+		return true, true
+	}
+	return strings.HasPrefix(filepath.Base(name), prefix), false
 }
 
 // addTree watches a directory and every directory beneath it, because inotify
@@ -127,9 +173,15 @@ func (w *Watcher) Run(ctx context.Context) error {
 			if !ok {
 				return nil
 			}
+			matters, tree := w.relevant(event.Name)
+			if !matters {
+				// A write beside the transcripts, not to them: T3 Code's logs
+				// share a directory with its database and never stop.
+				continue
+			}
 			// A new conversation arrives as a new directory; start watching it
 			// or its transcript writes would never be seen.
-			if event.Has(fsnotify.Create) {
+			if tree && event.Has(fsnotify.Create) {
 				if entry, err := os.Stat(event.Name); err == nil && entry.IsDir() {
 					_ = w.addTree(event.Name)
 				}

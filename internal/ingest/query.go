@@ -327,7 +327,18 @@ func RemoteConversation(ctx context.Context, cfg *Config, sessionID string) (*pr
 
 	// Points come back in id order, which is a hash; step order is the only
 	// meaningful reading order for a transcript.
-	sort.Slice(payloads, func(i, j int) bool { return payloads[i].StepIndex < payloads[j].StepIndex })
+	// Several turns can share a step (a message and the tool calls that
+	// followed it); within one, their timestamps give the order.
+	sort.SliceStable(payloads, func(i, j int) bool {
+		if payloads[i].StepIndex != payloads[j].StepIndex {
+			return payloads[i].StepIndex < payloads[j].StepIndex
+		}
+		if payloads[i].CreatedAt != payloads[j].CreatedAt {
+			return payloads[i].CreatedAt < payloads[j].CreatedAt
+		}
+		// Stored times have one-second resolution; the message opens its step.
+		return payloads[i].ToolName == "" && payloads[j].ToolName != ""
+	})
 
 	detail := &provider.ConversationDetail{
 		Summary: provider.ConversationSummary{

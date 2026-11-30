@@ -134,6 +134,14 @@ func (p *AntigravityProvider) GetConversation(id string) (*provider.Conversation
 	return detail, nil
 }
 
+// ReadTurns implements provider.TurnReader. The transcript path is derived
+// from the id exactly as GetConversation derives it.
+func (p *AntigravityProvider) ReadTurns(summary provider.ConversationSummary) ([]provider.TurnInfo, error) {
+	home, _ := os.UserHomeDir()
+	trPath := filepath.Join(home, ".gemini/antigravity-ide/brain", summary.ID, ".system_generated", "logs", "transcript.jsonl")
+	return readTurns(trPath, 0), nil
+}
+
 func (p *AntigravityProvider) AuditConversation(id string) (*provider.AuditDossier, error) {
 	return provider.Audit(p, id)
 }

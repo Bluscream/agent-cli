@@ -269,9 +269,20 @@ On a systemd machine these belong in `~/.config/environment.d/`, and
 (install instructions are in the unit file).
 
 T3 Code threads are read from `~/.t3/userdata/statev2.sqlite` (read-only) as
-provider `t3`, one conversation per thread. Threads run with the Claude agent
-also appear in `~/.claude/projects`, so their text can exist under both
-providers; the `t3` copy carries the T3 thread title and id.
+provider `t3`, one conversation per thread: its messages, the model's
+reasoning, and every tool execution (commands, file edits, searches, MCP
+tools, subagents) with the arguments it was given and the output it produced.
+Tool points carry `role: tool` and the tool's name in `tool_name`; inline
+image data in a tool's output is replaced by a marker.
+
+**One copy per conversation.** A T3 thread run with the Claude agent is also
+written to `~/.claude/projects` by the agent SDK, subagents included. The T3
+thread is the canonical copy — it has the title, spans every agent session the
+thread went through, and now holds the tool calls too — so the matching Claude
+session is left out, whichever `--provider` is selected. Points an earlier
+pass published for such a session are removed once the T3 thread is stored;
+`ai ingest --dry-run` lists them as `would remove` first. The same rule covers
+Codex and Antigravity sessions driven by T3 wherever their ids match.
 
 **Points are payload-only — no embeddings are computed and no vectors are
 stored.** Search the result with Qdrant's payload filters (`content` and
@@ -283,7 +294,9 @@ carry none.
 Conversations unchanged since the last pass are skipped, so re-running is
 cheap. Point IDs are derived from provider, session and step index, so
 re-ingesting a conversation updates its turns in place rather than
-duplicating them.
+duplicating them. Listing Claude transcripts no longer reads into each file:
+summaries are remembered in `~/.cache/agent-cli/claude-summaries.json` against
+each file's size and modification time, and only changed files are read.
 
 #### Reading the collection back: `--remote`
 

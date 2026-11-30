@@ -66,6 +66,15 @@ func (p *ingestProgress) conversationLine(r ingest.ConversationResult) string {
 		return fmt.Sprintf("  %s %s %.8s  %s", red.Sprint("failed"), r.Provider, r.ID, r.Error)
 	}
 
+	if r.DuplicateOf != "" {
+		verb := green.Sprint("removed     ")
+		if p.dryRun {
+			verb = yellow.Sprint("would remove")
+		}
+		return fmt.Sprintf("  %s %s %.8s  %s  duplicate of %s",
+			verb, r.Provider, r.ID, faint(fmt.Sprintf("%6d pts", r.Removed)), truncateCell(r.DuplicateOf, 40))
+	}
+
 	verb := green.Sprint("sent ")
 	if p.dryRun {
 		verb = yellow.Sprint("would")

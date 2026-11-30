@@ -97,12 +97,50 @@ Splitting the 34 baselined functions — mostly cobra constructors whose `RunE` 
 - New provider `t3` (`internal/provider/t3`) reads T3 Code's `~/.t3/userdata/statev2.sqlite` through `internal/sqlite`, so the database is only ever opened `-readonly`. One conversation per non-deleted thread: title, model from `modelSelection`, workspace from the thread's worktree or its project root, messages from `orchestration_v2_projection_messages` (`payload_json.text`, ordered by creation). Turn items (tool calls) are not read yet.
 - Change detection for ingestion: `UpdatedAt` is the later of the thread row and its newest message, `TotalSizeBytes` the summed UTF-8 byte length of message text, so a streamed reply that edits a message in place is still re-ingested.
 - T3 has no memories, skills, plugins, limits, models or accounts of its own: listings return empty, every mutation returns an explicit "not supported" error, and recovery is unsupported rather than reporting a database it never checked as healthy.
-- Overlap: threads run with the Claude agent are also written to `~/.claude/projects`, so their text exists under both providers. They are not deduplicated; the `t3` copy carries T3's thread title and id.
+- Overlap: threads run with the Claude agent are also written to `~/.claude/projects`, so their text exists under both providers. (Deduplicated later the same day; see the ingest audit below.)
 - `ingest --watch` debounce was trailing-only, so a file written more often than the debounce (the T3 database while any reply streams) postponed every pass indefinitely. A burst may now postpone a pass by at most 12 debounces; `TestWatchPassesDuringContinuousWrites` fails without this.
 - `scripts/systemd/ai-ingest.service` runs `ai ingest --watch` as a user service.
 - Gate: the vulnerability step began failing on advisories published after the last build (Go stdlib html/template, net/http, crypto/x509; `golang.org/x/text` v0.39.0). The toolchain pin moved to go1.26.11 and x/text to v0.41.0; the step was not relaxed.
 - Qdrant consolidated to one collection, `ai_history` (the default): the former alias was dropped, the versioned collection it pointed at was restored from a snapshot under the real name (498,490 points and all nine payload indexes verified), then deleted. Its name was removed from the redaction allowlist.
 - Live check: the first ingest published 127 threads / 5,618 points (collection 490,956 → 496,574, `provider=t3` count 5,618) and an immediate rerun skipped all 127.
+
+## Ingest audit: duplicates, tool calls, memory (2026-11-30)
+
+Audit of the T3 Code provider, the `--watch` max-wait change and the service unit, plus three requested changes. Figures are from this machine; the Qdrant numbers are in the last bullet.
+
+Defects found:
+
+- `--watch` ran a pass about once a minute forever, with nothing changing. T3's `TranscriptRoots` was its whole data directory, watched recursively, and T3 Code appends to `logs/*.ndjson` continuously; with the new max-wait that became a pass every 12 debounces. `TranscriptWatcher` (optional capability) lets a provider name the files that matter: T3 watches only `statev2.sqlite*` in the data directory itself. `TestWatchIgnoresWritesBesideTheDatabase`.
+- Ingesting a conversation re-listed every conversation. `ingestOne` called `GetConversation`, which resolves the id through `ListConversations` and then runs five `git` commands in the workspace; ingestion uses neither result. One pass with four changed conversations read 1.2 GB. `TurnReader` (optional capability, implemented by all four providers) reads the turns from the summary the listing already produced.
+- Codex could not be ingested or shown at all on this machine: `GetConversation` failed every conversation with `no such table: thread_artifacts`, a table the installed Codex release does not create. A missing table now means no artifacts. `TestConversationReadableWithoutArtifactsTable`. Not introduced by the audited commits, but it was failing 50 of 50 conversations under `--force`.
+- T3 `ListConversations` ignored `HistoryOptions.Last` and returned threads in thread-row order although `UpdatedAt` can come from a later streamed message, so `ai log --last -p t3` could pick the wrong thread. It now sorts by the merged time. `TestNewestActivityListsFirst`.
+- T3 `GetConversation` checked for a nil summary that `provider.Find` never returns; removed.
+- `ai log --remote` sorted turns by step with an unstable sort, so turns sharing a step came back in point-id (hash) order. It now orders by step, then time, message first.
+- `scripts/systemd/ai-ingest.service` orders itself `After=network-online.target`, which does not exist in a user manager and is silently ignored. Left as is: a first pass that cannot reach Qdrant reports the error and the next transcript change retries.
+- The max-wait logic itself (`watch.go`) was reviewed and found correct: a burst arms the timer once, later events inside the cap re-arm it, events past the cap leave it armed, and the fired timer clears the burst.
+
+One copy per conversation:
+
+- T3's `orchestration_v2_projection_provider_threads` rows carry `nativeThreadRef.nativeId`, the agent's own session id; for the Claude agent that is the `~/.claude/projects/**/<id>.jsonl` file name. Subagent threads name their task in `forkedFrom.nodeId` (`…native-item:task%3A<id>`), which is the SDK's `agent-<id>.jsonl`. Checked against the files: all 9 sessions of the `claudeAgent` instance and 5 subagents were present under both providers. Sessions of the second Claude instance live in a config directory the Claude provider does not read, so they only ever existed as `t3`.
+- The T3 thread is canonical. Compared on four sessions, it covers the same time span and the same tool calls as the transcript (568 `tool_use` blocks against 576 tool items in the largest), and it additionally has the user-visible title, one id across the several agent sessions a thread accumulates when its model changes, and the sessions the Claude provider cannot see. Deleted threads and threads with no items own nothing, so their transcripts are ingested as before.
+- `SessionOwner` (optional capability) reports owned sessions; `gatherWork` asks every registered provider, not just the selected ones, so `--provider claude` leaves out the same sessions. Points already published for an owned session are deleted by `provider`+`session_id` filter, only after the owning conversation has a stored offset record, and the session's own offset record goes with them, so the steady state makes no extra requests. A dry run lists each as `would remove` with its point count and owner. If ownership cannot be read the pass reports it and continues; anything published meanwhile is retired by the next pass that can read it.
+- Antigravity and Codex use the same mapping. No overlap exists today: T3's Antigravity and Codex sessions are not in the directories those providers read.
+- `ai ingest --cleanup` treats an owned session as having no local conversation.
+
+Tool calls for T3:
+
+- Turn items (`orchestration_v2_projection_turn_items`) are read in ordinal order through `sqlite.Each`, which decodes sqlite3's output row by row instead of holding it three times over. `command_execution`, `dynamic_tool`, `file_change`, `file_search`, `web_search` and `subagent` become turns with role `tool`, the tool name in `ToolCall`, the input as `ToolArguments` and the output as content, so `ai log` hides them unless `--tools` is given, as for the other providers. `reasoning` items become thinking-only assistant turns (`--thinking`). Checkpoints, notifications, approvals, handoffs and error items are not conversation and are not read.
+- Point identity: a message keeps the step index it had (its position among the thread's messages); items take the step of the message they follow and are told apart by the existing per-step ordinal, as Antigravity's tool calls are. No stored message point changed id and nothing needed deleting. `TestMessagesKeepTheirStepWhenToolsAreAdded`, `TestToolExecutionIsStoredWithItsArguments`.
+- The payload has no arguments field, so a `tool` turn that carries its arguments is stored as arguments followed by output. Assistant-role call turns (Antigravity) are unchanged, and still not stored when they have no text — see remaining work.
+- Base64 image bodies in tool output (79 items, 19 MB here) are replaced with `[base64 omitted]`.
+- Change detection adds the thread's item count to the size marker. The count comes from an index; any aggregate over item payloads reads most of a 945 MB database (measured: 149 MB for `MAX(updated_at)`, 3.7 MB for the count).
+
+Memory:
+
+- The 755 MB systemd reported for the service was page cache, not heap: the process's own RSS stayed near 30 MB. Listing parsed the head of every Claude transcript through a 1 MB read buffer (1,075 files), and the per-conversation re-listing above repeated that for each changed conversation. Everything read is charged to the unit's cgroup.
+- Fixes: `TurnReader` (above); Claude summaries remembered in `~/.cache/agent-cli/claude-summaries.json` against each file's size and mtime, so an unchanged transcript is not opened (`TestUnchangedTranscriptIsNotReadAgain`); the head-scan buffer starts at 64 KB instead of 1 MB.
+- Measured with the page cache for the transcript directories evicted first, one dry-run pass in a transient unit: 582 MB peak (559 MB file cache, 1.2 GB read) before; 12 MB peak and 4 MB read after for `--provider claude`. A full pass that had to read all 128 T3 threads with their tool calls peaked at 101 MB, almost all of it the largest thread (7,727 items, 26 MB).
+- Not done: a changed conversation is still re-read and re-sent whole. Appending only new turns would need a per-conversation resume position in the offset store.
 
 ## Remaining work, in order
 
@@ -121,6 +159,7 @@ Splitting the 34 baselined functions — mostly cobra constructors whose `RunE` 
 - Centralize provider selection and argument validation; remove shadowed global/local flags. Resolve ambiguous prefixes instead of selecting the first match. Define `--last`, zero/negative limits, and mutually exclusive mutations consistently.
 - Make JSON/compact output consistent for mutations, errors, empty arrays, and debug data. CSV currently mixes data with footnotes/headings in several commands. Apply color options before constructing styled values; keep ANSI sequences out of machine output.
 - Return partial errors explicitly instead of silently skipping provider failures. Stop representing unavailable counts/timestamps/quotas as real zeros/current times. Conversation message counts now use the `CountUnknown` sentinel; timestamps and quotas still fabricate values.
+- Tool-call turns that are recorded apart from their result (Antigravity's planner calls) have arguments but no text, and `turnsToPoints` drops them, so those arguments are not searchable remotely. Claude transcripts still reduce a tool call to `[Tool Call: name]` and drop tool results.
 - Separate full transcripts from previews and summaries. Preserve tool calls/results, roles, channels, call IDs, and timestamps. Add scanner-error handling and bounded/streaming reads without silently losing long records.
 - Handoffs need the actual initial goal, latest user instruction, complete final response, source provenance, open tasks, and accurate touched artifacts. Current heuristics do not establish task completion.
 - Remove guessed model context windows/tiers and guessed quota resets; expose source, age, and uncertainty. Properly parse TOML rather than scanning `model =` lines.

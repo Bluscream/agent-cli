@@ -54,3 +54,44 @@ func TestRolloutRetainsFullContent(t *testing.T) {
 		t.Fatal("message lost or truncated")
 	}
 }
+
+// A Codex state database with no thread_artifacts table (releases that keep no
+// artifacts) made every conversation unreadable: the artifact query failed and
+// took the whole read with it.
+func TestConversationReadableWithoutArtifactsTable(t *testing.T) {
+	if _, err := exec.LookPath("sqlite3"); err != nil {
+		t.Skip("sqlite3 unavailable")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, ".codex")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	rollout := filepath.Join(dir, "rollout.jsonl")
+	line := `{"type":"response_item","payload":{"role":"user","content":[{"type":"input_text","text":"hello there"}]}}` + "\n"
+	if err := os.WriteFile(rollout, []byte(line), 0600); err != nil {
+		t.Fatal(err)
+	}
+	sql := "CREATE TABLE threads(id,title,created_at,updated_at,cwd,model,rollout_path); INSERT INTO threads VALUES('thread-x','t',1,2,'','model','" + rollout + "');"
+	if out, err := exec.Command("sqlite3", filepath.Join(dir, "state_5.sqlite"), sql).CombinedOutput(); err != nil {
+		t.Fatalf("fixture: %v %s", err, out)
+	}
+
+	detail, err := New().GetConversation("thread-x")
+	if err != nil {
+		t.Fatalf("GetConversation: %v", err)
+	}
+	if len(detail.Turns) != 1 || detail.Turns[0].Content != "hello there" || len(detail.Artifacts) != 0 {
+		t.Fatalf("detail = %+v", detail)
+	}
+
+	summaries, err := New().ListConversations(provider.HistoryOptions{})
+	if err != nil || len(summaries) != 1 {
+		t.Fatalf("%+v %v", summaries, err)
+	}
+	turns, err := New().ReadTurns(summaries[0])
+	if err != nil || len(turns) != 1 || turns[0].Content != "hello there" {
+		t.Fatalf("ReadTurns = %+v, %v", turns, err)
+	}
+}

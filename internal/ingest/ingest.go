@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"time"
@@ -39,12 +40,6 @@ func (e ProgressEvent) ETA() (time.Duration, bool) {
 	return perItem * time.Duration(e.Total-e.Done), true
 }
 
-// workItem pairs a conversation with the provider that can read it.
-type workItem struct {
-	provider provider.Provider
-	summary  provider.ConversationSummary
-}
-
 // ConversationResult records what happened to a single conversation.
 type ConversationResult struct {
 	Provider string `json:"provider"`
@@ -53,6 +48,12 @@ type ConversationResult struct {
 	Points   int    `json:"points"`
 	Skipped  bool   `json:"skipped"`
 	Error    string `json:"error,omitempty"`
+	// DuplicateOf names the conversation that also holds this one's turns, as
+	// "provider:id". Set only on a conversation whose stored points were
+	// removed (or, in a dry run, would be) because that copy is canonical.
+	DuplicateOf string `json:"duplicate_of,omitempty"`
+	// Removed is how many stored points that removal covers.
+	Removed int64 `json:"removed_points,omitempty"`
 }
 
 // Result summarises one ingestion pass.
@@ -65,6 +66,12 @@ type Result struct {
 	Skipped       int    `json:"skipped"`
 	Points        int    `json:"points"`
 	Failed        int    `json:"failed"`
+	// Duplicates counts conversations left out because another provider holds
+	// the same turns. Retired counts those whose already-stored points were
+	// removed in this pass (in a dry run: would be), RemovedPoints how many.
+	Duplicates    int    `json:"duplicates"`
+	Retired       int    `json:"retired"`
+	RemovedPoints int64  `json:"removed_points"`
 	Duration      string `json:"duration"`
 	// PointsBefore and PointsAfter are the collection's totals either side of
 	// the pass. Both are -1 when the count could not be read.
@@ -100,8 +107,9 @@ func Run(ctx context.Context, cfg *Config, opts Options) (*Result, error) {
 
 	// The work is gathered up front so progress has a denominator to report
 	// against; listing is cheap next to reading the transcripts themselves.
-	work, listErrors := gatherWork(opts)
+	work, duplicates, listErrors := gatherWork(opts)
 	result.Conversations = len(work)
+	result.Duplicates = len(duplicates)
 	for _, failure := range listErrors {
 		result.Failed++
 		result.Details = append(result.Details, failure)
@@ -133,6 +141,25 @@ func Run(ctx context.Context, cfg *Config, opts Options) (*Result, error) {
 		}
 	}
 
+	// After publishing, never before: a duplicate's points are removed only
+	// once the copy that replaces them is known to be stored.
+	for _, item := range duplicates {
+		if err := ctx.Err(); err != nil {
+			return result, err
+		}
+		retired, ok := retireDuplicate(ctx, client, cfg, store, opts, item)
+		if !ok {
+			continue
+		}
+		applyRetired(result, retired)
+		if opts.OnProgress != nil {
+			opts.OnProgress(ProgressEvent{
+				Done: len(work), Total: len(work), Points: result.Points,
+				Elapsed: time.Since(started), Result: retired,
+			})
+		}
+	}
+
 	sort.Slice(result.Details, func(i, j int) bool {
 		if result.Details[i].Provider != result.Details[j].Provider {
 			return result.Details[i].Provider < result.Details[j].Provider
@@ -148,32 +175,6 @@ func Run(ctx context.Context, cfg *Config, opts Options) (*Result, error) {
 	}
 	result.Duration = time.Since(started).Round(time.Millisecond).String()
 	return result, nil
-}
-
-// gatherWork lists every conversation to be considered, and reports providers
-// that could not be listed rather than aborting the pass.
-func gatherWork(opts Options) ([]workItem, []ConversationResult) {
-	providers, err := provider.Select(opts.Provider)
-	if err != nil {
-		return nil, []ConversationResult{{Error: err.Error()}}
-	}
-
-	var work []workItem
-	var failures []ConversationResult
-	for _, p := range providers {
-		summaries, err := p.ListConversations(provider.HistoryOptions{Since: opts.Since})
-		if err != nil {
-			failures = append(failures, ConversationResult{
-				Provider: p.Name(),
-				Error:    fmt.Sprintf("listing conversations: %v", err),
-			})
-			continue
-		}
-		for _, summary := range summaries {
-			work = append(work, workItem{provider: p, summary: summary})
-		}
-	}
-	return work, failures
 }
 
 // remotePoints reads the collection's point total, returning -1 when it cannot
@@ -206,17 +207,13 @@ func ingestOne(
 		return out
 	}
 
-	detail, err := p.GetConversation(summary.ID)
+	turns, err := readTurns(p, summary)
 	if err != nil {
 		out.Error = fmt.Sprintf("reading conversation: %v", err)
 		return out
 	}
-	if detail == nil {
-		out.Error = "conversation disappeared while reading"
-		return out
-	}
 
-	points := turnsToPoints(cfg, summary, detail.Turns, redactor)
+	points := turnsToPoints(cfg, summary, turns, redactor)
 	out.Points = len(points)
 	if len(points) == 0 {
 		// Nothing to publish, but the state was still examined at this size.
@@ -233,6 +230,25 @@ func ingestOne(
 	}
 	store.record(key, cfg.Collection, summary.UpdatedAt, summary.TotalSizeBytes, len(points))
 	return out
+}
+
+// readTurns reads a listed conversation's turns. A provider that can read them
+// from the summary alone is asked to: GetConversation resolves the id by
+// listing every conversation again and inspects the workspace's git state,
+// neither of which ingestion uses, and across a pass that re-listing was most
+// of what the process read.
+func readTurns(p provider.Provider, summary provider.ConversationSummary) ([]provider.TurnInfo, error) {
+	if reader, ok := p.(provider.TurnReader); ok {
+		return reader.ReadTurns(summary)
+	}
+	detail, err := p.GetConversation(summary.ID)
+	if err != nil {
+		return nil, err
+	}
+	if detail == nil {
+		return nil, errors.New("conversation disappeared while reading")
+	}
+	return detail.Turns, nil
 }
 
 func applyResult(result *Result, detail ConversationResult) {

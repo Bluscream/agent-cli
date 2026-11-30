@@ -130,7 +130,7 @@ func Verify(ctx context.Context, cfg *Config, opts VerifyOptions) (*VerifyReport
 	}
 	started := time.Now()
 
-	work, listErrors := gatherWork(Options{Provider: opts.Provider, Since: opts.Since})
+	work, _, listErrors := gatherWork(Options{Provider: opts.Provider, Since: opts.Since})
 	report.Local = len(work)
 	for _, failure := range listErrors {
 		report.Failed++
@@ -204,19 +204,14 @@ func verifyOne(
 	}
 	check.Stored = stored
 
-	detail, err := p.GetConversation(summary.ID)
+	turns, err := readTurns(p, summary)
 	if err != nil {
 		check.Status = CheckError
 		check.Error = fmt.Sprintf("reading conversation: %v", err)
 		return check
 	}
-	if detail == nil {
-		check.Status = CheckError
-		check.Error = "conversation disappeared while reading"
-		return check
-	}
 
-	points := turnsToPoints(cfg, summary, detail.Turns)
+	points := turnsToPoints(cfg, summary, turns)
 	check.Expected = len(points)
 
 	switch {
@@ -423,7 +418,9 @@ func Orphans(ctx context.Context, cfg *Config, providerName string) ([]string, e
 		return nil, fmt.Errorf("enumerating stored sessions: %w", err)
 	}
 
-	work, listErrors := gatherWork(Options{Provider: providerName})
+	// Duplicates are deliberately not "local": a session another provider's
+	// conversation replaces should not stay stored, so it counts as orphaned.
+	work, _, listErrors := gatherWork(Options{Provider: providerName})
 	if len(listErrors) > 0 {
 		// Treating an unlistable provider's conversations as absent would
 		// delete every one of them from the collection.

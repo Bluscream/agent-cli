@@ -129,10 +129,29 @@ func (p *CodexProvider) GetConversation(id string) (*provider.ConversationDetail
 	return detail, nil
 }
 
+// ReadTurns implements provider.TurnReader: the rollout path came with the
+// listing, so nothing else needs to be looked up.
+func (p *CodexProvider) ReadTurns(summary provider.ConversationSummary) ([]provider.TurnInfo, error) {
+	turns, _ := readRolloutTurns(summary.TranscriptPath, 0)
+	return turns, nil
+}
+
 // threadArtifacts reads a thread's artifact rows as typed values rather than
 // splitting a separator-delimited dump, which is the parsing internal/sqlite
 // exists to replace.
+//
+// Codex releases that keep no artifacts have no thread_artifacts table at all.
+// That is "no artifacts", not a failure: treating it as one made every
+// conversation unreadable, and so un-ingestable, on such a release.
 func threadArtifacts(dbPath, threadID string) ([]provider.ArtifactInfo, error) {
+	tables, err := sqlite.Scalar(dbPath, `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'thread_artifacts';`)
+	if err != nil {
+		return nil, fmt.Errorf("read artifacts for thread %s: %w", threadID, err)
+	}
+	if len(tables) == 0 {
+		return nil, nil
+	}
+
 	var rows []struct {
 		Type        string `json:"artifact_type"`
 		IdentityKey string `json:"identity_key"`

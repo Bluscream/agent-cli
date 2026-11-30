@@ -1,8 +1,10 @@
 package sqlite
 
 import (
+	"errors"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -131,5 +133,69 @@ func TestBackupRejectsAQuotedDestination(t *testing.T) {
 	path := newDB(t, "CREATE TABLE kv(v TEXT);")
 	if err := Backup(path, filepath.Join(t.TempDir(), "it's.db")); err == nil {
 		t.Fatal("expected a destination containing a quote to be rejected")
+	}
+}
+
+type eachRow struct {
+	N    int    `json:"n"`
+	Body string `json:"body"`
+}
+
+func TestEachStreamsRowsInOrder(t *testing.T) {
+	db := newDB(t, `CREATE TABLE t(n INTEGER, body TEXT);
+INSERT INTO t VALUES (1, 'it''s'), (2, 'line'||char(10)||'two'), (3, '?');`)
+
+	var got []eachRow
+	err := Each(db, `SELECT n, body FROM t WHERE n >= ? ORDER BY n;`, func(row eachRow) error {
+		got = append(got, row)
+		return nil
+	}, "2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0] != (eachRow{2, "line\ntwo"}) || got[1] != (eachRow{3, "?"}) {
+		t.Fatalf("rows = %+v", got)
+	}
+}
+
+// sqlite3 prints nothing for an empty result, which is not valid JSON.
+func TestEachEmptyResultCallsNothing(t *testing.T) {
+	db := newDB(t, `CREATE TABLE t(n INTEGER, body TEXT);`)
+	calls := 0
+	if err := Each(db, `SELECT n, body FROM t;`, func(eachRow) error { calls++; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 0 {
+		t.Fatalf("callback ran %d times for no rows", calls)
+	}
+}
+
+func TestEachReturnsTheCallbackError(t *testing.T) {
+	db := newDB(t, `CREATE TABLE t(n INTEGER, body TEXT); INSERT INTO t VALUES (1,'a'),(2,'b');`)
+	stop := errors.New("stop here")
+	calls := 0
+	err := Each(db, `SELECT n, body FROM t ORDER BY n;`, func(eachRow) error { calls++; return stop })
+	if !errors.Is(err, stop) || calls != 1 {
+		t.Fatalf("err = %v after %d calls, want the callback's error after 1", err, calls)
+	}
+}
+
+func TestEachReportsAStatementFailure(t *testing.T) {
+	db := newDB(t, `CREATE TABLE t(n INTEGER);`)
+	err := Each(db, `SELECT n FROM no_such_table;`, func(eachRow) error { return nil })
+	if err == nil || !strings.Contains(err.Error(), "no_such_table") {
+		t.Fatalf("err = %v, want sqlite's own message", err)
+	}
+}
+
+// Each is a read: a statement that tries to write must fail, not write.
+func TestEachCannotWrite(t *testing.T) {
+	db := newDB(t, `CREATE TABLE t(n INTEGER); INSERT INTO t VALUES (1);`)
+	if err := Each(db, `DELETE FROM t RETURNING n;`, func(eachRow) error { return nil }); err == nil {
+		t.Fatal("a DELETE ran through a read-only query")
+	}
+	rows, err := Scalar(db, `SELECT COUNT(*) FROM t;`)
+	if err != nil || len(rows) != 1 || rows[0] != "1" {
+		t.Fatalf("table after rejected write: %v %v", rows, err)
 	}
 }

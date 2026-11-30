@@ -38,8 +38,6 @@ internal/cli/status.go:function literal 114
 internal/provider/antigravity/limits.go:GetLimits 145
 internal/provider/antigravity/recovery.go:Recover 150
 internal/provider/claude/account.go:SaveProfile 126
-internal/provider/claude/conversations.go:ListConversations 121
-internal/provider/claude/conversations.go:parseClaudeTranscript 109
 internal/provider/claude/conversations.go:readClaudeTurns 156
 internal/provider/claude/models.go:GetModels 135
 internal/provider/codex/conversations.go:readRolloutTurns 143

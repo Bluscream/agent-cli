@@ -114,3 +114,30 @@ func TestProgressIsPlainWhenNotInteractive(t *testing.T) {
 		t.Errorf("skipped conversation was reported: %q", got)
 	}
 }
+
+// A removed duplicate is the one destructive thing a pass does; the line must
+// say what went and what replaces it, and a dry run must not read as done.
+func TestProgressNamesARemovedDuplicateAndItsOwner(t *testing.T) {
+	t.Parallel()
+	event := ingest.ProgressEvent{Done: 1, Total: 1, Result: ingest.ConversationResult{
+		Provider: "claude", ID: "abcdef1234", DuplicateOf: "t3:thread-1", Removed: 42,
+	}}
+
+	out := &bytes.Buffer{}
+	newIngestProgress(out, false).Handle(event)
+	got := out.String()
+	for _, want := range []string{"removed", "claude", "abcdef12", "42 pts", "duplicate of t3:thread-1"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("line %q lacks %q", got, want)
+		}
+	}
+	if strings.Contains(got, "would") {
+		t.Errorf("a real removal reads as a dry run: %q", got)
+	}
+
+	dry := &bytes.Buffer{}
+	newIngestProgress(dry, true).Handle(event)
+	if !strings.Contains(dry.String(), "would remove") {
+		t.Errorf("dry run line = %q", dry.String())
+	}
+}
