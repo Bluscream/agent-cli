@@ -22,7 +22,7 @@ func seed(t *testing.T, statements string) {
 const itemsFixture = `
 INSERT INTO orchestration_v2_projection_messages VALUES
  ('m3','thread-aaaa','user','2026-11-01T10:06:00.000Z','2026-11-01T10:06:00.000Z','{"text":"restarted"}');
-INSERT INTO orchestration_v2_projection_turn_items VALUES
+INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,ordinal,type,status,updated_at,payload_json) VALUES
  ('i1','thread-aaaa',1000001,'user_message','completed','2026-11-01T10:00:01.000Z','{"messageId":"m1","text":"ignored"}'),
  ('i2','thread-aaaa',1000002,'reasoning','completed','2026-11-01T10:00:01.500Z','{"text":"think first","startedAt":"2026-11-01T10:00:01.500Z"}'),
  ('i3','thread-aaaa',1000003,'command_execution','failed','2026-11-01T10:00:01.600Z',
@@ -113,7 +113,7 @@ func TestNewToolCallChangesTheSummary(t *testing.T) {
 	if err != nil || len(before) != 1 {
 		t.Fatalf("%+v %v", before, err)
 	}
-	seed(t, `INSERT INTO orchestration_v2_projection_turn_items VALUES
+	seed(t, `INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,ordinal,type,status,updated_at,payload_json) VALUES
  ('i9','thread-aaaa',2000001,'command_execution','running','2026-11-01T10:00:00.000Z','{"input":"sleep 1"}');`)
 	after, err := New().ListConversations(provider.HistoryOptions{})
 	if err != nil || len(after) != 1 {
@@ -124,14 +124,14 @@ func TestNewToolCallChangesTheSummary(t *testing.T) {
 	}
 }
 
-func TestOwnedSessionsNameTheAgentTranscripts(t *testing.T) {
+func TestLinkedSessionsNameTheAgentTranscripts(t *testing.T) {
 	fixture(t)
 	seed(t, itemsFixture+`
 INSERT INTO orchestration_v2_projection_threads VALUES
  ('thread:subagent:1','p1','Sub','2026-11-01T10:00:00.000Z','2026-11-01T10:00:00.000Z',NULL,
   '{"lineage":{"relationshipToParent":"subagent"},"forkedFrom":{"type":"node","nodeId":"node:provider:claudeAgent:native-item:task%3Aabc123"}}'),
  ('thread-empty','p1','Empty','2026-11-01T10:00:00.000Z','2026-11-01T10:00:00.000Z',NULL,'{}');
-INSERT INTO orchestration_v2_projection_turn_items VALUES
+INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,ordinal,type,status,updated_at,payload_json) VALUES
  ('s1','thread:subagent:1',1,'reasoning','completed','2026-11-01T10:00:00.000Z','{"text":"x"}'),
  ('g1','thread-gone',1,'reasoning','completed','2026-11-01T10:00:00.000Z','{"text":"x"}');
 INSERT INTO orchestration_v2_projection_provider_threads VALUES
@@ -142,26 +142,108 @@ INSERT INTO orchestration_v2_projection_provider_threads VALUES
  ('pt5','thread-gone','claudeAgent','{"nativeThreadRef":{"nativeId":"44444444-4444-4444-8444-444444444444"}}'),
  ('pt6','thread-empty','claudeAgent','{"nativeThreadRef":{"nativeId":"55555555-5555-4555-8555-555555555555"}}');
 `)
-	owned, err := New().OwnedSessions()
+	linked, err := New().LinkedSessions()
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := map[string]string{}
-	for _, o := range owned {
-		got[o.Provider+"/"+o.SessionID] = o.OwnerID
+	for _, l := range linked {
+		got[l.Provider+"/"+l.SessionID] = l.HostID + " / " + l.HostTitle
 	}
 	want := map[string]string{
-		"claude/11111111-1111-4111-8111-111111111111":      "thread-aaaa",
-		"antigravity/22222222-2222-4222-8222-222222222222": "thread-aaaa",
-		"claude/agent-abc123":                              "thread:subagent:1",
+		"claude/11111111-1111-4111-8111-111111111111":      "thread-aaaa / Fix the line",
+		"antigravity/22222222-2222-4222-8222-222222222222": "thread-aaaa / Fix the line",
+		"claude/agent-abc123":                              "thread:subagent:1 / Sub",
 	}
 	if len(got) != len(want) {
-		t.Fatalf("owned = %v, want %v", got, want)
+		t.Fatalf("linked = %v, want %v", got, want)
 	}
-	for key, ownerID := range want {
-		if got[key] != ownerID {
-			t.Errorf("%s owned by %q, want %q (all: %v)", key, got[key], ownerID, got)
+	for key, host := range want {
+		if got[key] != host {
+			t.Errorf("%s hosted by %q, want %q (all: %v)", key, got[key], host, got)
 		}
+	}
+}
+
+// coveredFixture splits thread-aaaa between two agents: the Claude session ran
+// the first exchange (m1 and its tools), another agent the reply and the edit.
+const coveredFixture = itemsFixture + `
+UPDATE orchestration_v2_projection_turn_items SET provider_thread_id = 'pt1' WHERE turn_item_id IN ('i1','i2','i3','i4','i5');
+UPDATE orchestration_v2_projection_turn_items SET provider_thread_id = 'pt2' WHERE turn_item_id IN ('i6','i7');
+INSERT INTO orchestration_v2_projection_provider_threads VALUES
+ ('pt1','thread-aaaa','claudeAgent','{"nativeThreadRef":{"nativeId":"sess-claude"}}'),
+ ('pt2','thread-aaaa','antigravity','{"nativeThreadRef":{"nativeId":"sess-agy"}}');
+`
+
+func TestCoveredSessionIsLeftOutAndTheRestKeepsItsSteps(t *testing.T) {
+	fixture(t)
+	seed(t, coveredFixture)
+	summary := provider.ConversationSummary{ID: "thread-aaaa"}
+	claude := provider.LinkedSession{Provider: "claude", SessionID: "sess-claude", HostID: "thread-aaaa"}
+	other := provider.LinkedSession{Provider: "antigravity", SessionID: "sess-agy", HostID: "thread-aaaa"}
+
+	whole, err := New().ReadTurnsWithout(summary, nil)
+	if err != nil || len(whole) != 7 {
+		t.Fatalf("nothing covered: %d turns, %v", len(whole), err)
+	}
+
+	rest, err := New().ReadTurnsWithout(summary, []provider.LinkedSession{claude})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The reply, the edit that followed it, and the notification that belongs
+	// to no agent — each at the step it has in the whole thread.
+	if len(rest) != 3 || rest[0].Content != "done" || rest[0].StepIndex != 1 ||
+		rest[1].ToolCall != "file_change" || rest[1].StepIndex != 1 ||
+		rest[2].Content != "restarted" || rest[2].StepIndex != 2 {
+		t.Fatalf("remaining turns = %+v", rest)
+	}
+
+	// Every agent session covered: nothing is T3's alone, the notification included.
+	none, err := New().ReadTurnsWithout(summary, []provider.LinkedSession{claude, other})
+	if err != nil || len(none) != 0 {
+		t.Fatalf("fully covered thread still yields %+v, %v", none, err)
+	}
+
+	// A session of some other thread covers nothing here.
+	stranger := provider.LinkedSession{Provider: "claude", SessionID: "sess-claude", HostID: "thread-zzzz"}
+	all, err := New().ReadTurnsWithout(summary, []provider.LinkedSession{stranger})
+	if err != nil || len(all) != 7 {
+		t.Fatalf("another thread's session covered %d turns, %v", 7-len(all), err)
+	}
+}
+
+// An agent T3 never learned the session id of cannot be covered, so a thread
+// that also has one is never treated as wholly published elsewhere.
+func TestThreadWithAnUnidentifiedAgentIsNeverWhollyCovered(t *testing.T) {
+	fixture(t)
+	seed(t, coveredFixture+`
+UPDATE orchestration_v2_projection_provider_threads SET payload_json = '{"nativeThreadRef":null}' WHERE provider_thread_id = 'pt2';`)
+	claude := provider.LinkedSession{Provider: "claude", SessionID: "sess-claude", HostID: "thread-aaaa"}
+	rest, err := New().ReadTurnsWithout(provider.ConversationSummary{ID: "thread-aaaa"}, []provider.LinkedSession{claude})
+	if err != nil || len(rest) != 3 {
+		t.Fatalf("remaining turns = %+v, %v", rest, err)
+	}
+}
+
+func TestCoveredSubagentThreadYieldsNothing(t *testing.T) {
+	fixture(t)
+	seed(t, `
+INSERT INTO orchestration_v2_projection_threads VALUES
+ ('thread:subagent:1','p1','Sub','2026-11-01T10:00:00.000Z','2026-11-01T10:00:00.000Z',NULL,
+  '{"lineage":{"relationshipToParent":"subagent"},"forkedFrom":{"type":"node","nodeId":"node:provider:claudeAgent:native-item:task%3Aabc123"}}');
+INSERT INTO orchestration_v2_projection_messages VALUES
+ ('sm1','thread:subagent:1','user','2026-11-01T10:00:00.000Z','2026-11-01T10:00:00.000Z','{"text":"the task"}');
+INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,ordinal,type,status,updated_at,payload_json) VALUES
+ ('s1','thread:subagent:1',1,'reasoning','completed','2026-11-01T10:00:00.000Z','{"text":"x"}');`)
+	summary := provider.ConversationSummary{ID: "thread:subagent:1"}
+	link := provider.LinkedSession{Provider: "claude", SessionID: "agent-abc123", HostID: "thread:subagent:1"}
+
+	if turns, err := New().ReadTurnsWithout(summary, nil); err != nil || len(turns) != 2 {
+		t.Fatalf("uncovered subagent thread: %+v, %v", turns, err)
+	}
+	if turns, err := New().ReadTurnsWithout(summary, []provider.LinkedSession{link}); err != nil || len(turns) != 0 {
+		t.Fatalf("covered subagent thread still yields %+v, %v", turns, err)
 	}
 }
 

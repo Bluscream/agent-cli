@@ -24,6 +24,10 @@ type Payload struct {
 	ToolName    string `json:"tool_name,omitempty"`
 	StepIndex   int    `json:"step_index"`
 	CreatedAt   string `json:"created_at"`
+	// T3ThreadID and T3Title name the T3 Code thread a turn belongs to,
+	// whichever provider's transcript it was read from.
+	T3ThreadID string `json:"t3_thread_id,omitempty"`
+	T3Title    string `json:"t3_title,omitempty"`
 }
 
 // Point is a Qdrant point.

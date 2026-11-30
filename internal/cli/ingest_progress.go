@@ -66,13 +66,16 @@ func (p *ingestProgress) conversationLine(r ingest.ConversationResult) string {
 		return fmt.Sprintf("  %s %s %.8s  %s", red.Sprint("failed"), r.Provider, r.ID, r.Error)
 	}
 
-	if r.DuplicateOf != "" {
+	if r.Removed > 0 {
+		// The one destructive thing a pass does: a host thread's stored points
+		// go because its agent sessions are published from their own
+		// transcripts. Say how many went and how many of its own it keeps.
 		verb := green.Sprint("removed     ")
 		if p.dryRun {
 			verb = yellow.Sprint("would remove")
 		}
-		return fmt.Sprintf("  %s %s %.8s  %s  duplicate of %s",
-			verb, r.Provider, r.ID, faint(fmt.Sprintf("%6d pts", r.Removed)), truncateCell(r.DuplicateOf, 40))
+		return fmt.Sprintf("  %s %s %.8s  %s  keeps %d of its own  %s",
+			verb, r.Provider, r.ID, faint(fmt.Sprintf("%6d pts", r.Removed)), r.Points, truncateCell(r.Title, 40))
 	}
 
 	verb := green.Sprint("sent ")

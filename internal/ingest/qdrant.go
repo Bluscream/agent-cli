@@ -136,6 +136,7 @@ var payloadIndexes = []struct {
 	{"project_path", "keyword"},
 	{"role", "keyword"},
 	{"tool_name", "keyword"},
+	{"t3_thread_id", "keyword"},
 	{"title", "text"},
 	{"created_at", "datetime"},
 	{"content", "text"},
@@ -217,8 +218,11 @@ func (q *qdrantClient) Scroll(ctx context.Context, name string, req scrollReques
 // FacetValues returns the distinct values of a keyword payload field. It is
 // the cheap way to enumerate sessions: scrolling every point to collect them
 // would read the whole collection.
-func (q *qdrantClient) FacetValues(ctx context.Context, name, key string, limit int) ([]string, error) {
+func (q *qdrantClient) FacetValues(ctx context.Context, name, key string, limit int, filter any) ([]string, error) {
 	body := map[string]any{"key": key, "limit": limit, "exact": true}
+	if filter != nil {
+		body["filter"] = filter
+	}
 
 	var out struct {
 		Hits []struct {

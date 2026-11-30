@@ -173,14 +173,14 @@ func runIngestWatch(cmd *cobra.Command, o *options, cfg *ingest.Config, opts ing
 			fmt.Fprintf(out, "[%s] %s\n", stamp, red.Sprint(err))
 			return
 		}
-		if result.Published == 0 && result.Failed == 0 && result.Retired == 0 {
+		if result.Published == 0 && result.Failed == 0 && result.Replaced == 0 {
 			return
 		}
 		fmt.Fprintf(out, "[%s] published %d conversations (%d points), %d failed\n",
 			stamp, result.Published, result.Points, result.Failed)
-		if result.Retired > 0 {
-			fmt.Fprintf(out, "[%s] removed %d duplicate conversations (%d points)\n",
-				stamp, result.Retired, result.RemovedPoints)
+		if result.Replaced > 0 {
+			fmt.Fprintf(out, "[%s] removed %d points from %d threads now published from their agents' transcripts\n",
+				stamp, result.RemovedPoints, result.Replaced)
 		}
 	}
 
@@ -215,9 +215,9 @@ func renderIngestResult(o *options, out io.Writer, result *ingest.Result) error 
 		failedCell = red.Sprint(failedCell)
 	}
 
-	publishedLabel, pointsLabel, removedLabel := "Published", "Points sent", "Duplicates removed"
+	publishedLabel, pointsLabel, removedLabel := "Published", "Points sent", "Superseded removed"
 	if result.DryRun {
-		publishedLabel, pointsLabel, removedLabel = "Would publish", "Points to send", "Duplicates to remove"
+		publishedLabel, pointsLabel, removedLabel = "Would publish", "Points to send", "Superseded to remove"
 	}
 
 	rows := [][2]string{
@@ -229,12 +229,9 @@ func renderIngestResult(o *options, out io.Writer, result *ingest.Result) error 
 		kv(pointsLabel, formatCount(result.Points)),
 		kv("Duration", result.Duration),
 	}
-	if result.Duplicates > 0 {
-		rows = append(rows, kv("Duplicates left out", formatCount(result.Duplicates)))
-	}
-	if result.Retired > 0 {
+	if result.Replaced > 0 {
 		rows = append(rows, kv(removedLabel,
-			fmt.Sprintf("%s (%s points)", formatCount(result.Retired), formatCount(result.RemovedPoints))))
+			fmt.Sprintf("%s points in %s threads", formatCount(result.RemovedPoints), formatCount(result.Replaced))))
 	}
 	if before, after := result.PointsBefore, result.PointsAfter; before >= 0 && after >= 0 {
 		delta, _ := result.Delta()

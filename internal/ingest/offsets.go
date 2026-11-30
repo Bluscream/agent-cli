@@ -19,6 +19,21 @@ type offsetRecord struct {
 	IngestedAt  time.Time `json:"ingested_at"`
 	Collection  string    `json:"collection"`
 	ContentHash string    `json:"content_hash,omitempty"`
+	// Variant and Covered are the other two things a published conversation
+	// depends on besides the transcript itself; see offsetState.
+	Variant string `json:"variant,omitempty"`
+	Covered string `json:"covered,omitempty"`
+}
+
+// offsetState is everything that decides what a conversation's points are.
+type offsetState struct {
+	UpdatedAt time.Time
+	SizeBytes int64
+	// Variant covers what changes the points of an unchanged transcript: the
+	// reader's version and the hosting thread the points are tagged with.
+	Variant string
+	// Covered names the agent sessions left out of a host conversation.
+	Covered string
 }
 
 // offsetStore is the on-disk record of what has already been published.
@@ -53,21 +68,24 @@ func loadOffsets(path string) *offsetStore {
 
 // upToDate reports whether the conversation has already been published in its
 // current state, into this same collection.
-func (s *offsetStore) upToDate(key, collection string, updatedAt time.Time, size int64) bool {
+func (s *offsetStore) upToDate(key, collection string, state offsetState) bool {
 	record, ok := s.Records[key]
 	if !ok || record.Collection != collection {
 		return false
 	}
-	return record.UpdatedAt.Equal(updatedAt) && record.SizeBytes == size
+	return record.UpdatedAt.Equal(state.UpdatedAt) && record.SizeBytes == state.SizeBytes &&
+		record.Variant == state.Variant && record.Covered == state.Covered
 }
 
-func (s *offsetStore) record(key, collection string, updatedAt time.Time, size int64, points int) {
+func (s *offsetStore) record(key, collection string, state offsetState, points int) {
 	s.Records[key] = offsetRecord{
-		UpdatedAt:  updatedAt,
-		SizeBytes:  size,
+		UpdatedAt:  state.UpdatedAt,
+		SizeBytes:  state.SizeBytes,
 		Points:     points,
 		IngestedAt: time.Now().UTC(),
 		Collection: collection,
+		Variant:    state.Variant,
+		Covered:    state.Covered,
 	}
 }
 

@@ -275,19 +275,27 @@ tools, subagents) with the arguments it was given and the output it produced.
 Tool points carry `role: tool` and the tool's name in `tool_name`; inline
 image data in a tool's output is replaced by a marker.
 
-**One copy per conversation.** A T3 thread run with the Claude agent is also
-written to `~/.claude/projects` by the agent SDK, subagents included. The T3
-thread is the canonical copy — it has the title, spans every agent session the
-thread went through, and now holds the tool calls too — so the matching Claude
-session is left out, whichever `--provider` is selected. Points an earlier
-pass published for such a session are removed once the T3 thread is stored;
-`ai ingest --dry-run` lists them as `would remove` first. The same rule covers
-Codex and Antigravity sessions driven by T3 wherever their ids match.
+**One copy per conversation, the agent's own.** A T3 thread run with the
+Claude agent is also written to `~/.claude/projects` by the agent SDK,
+subagents included. The agent's transcript is the canonical copy: it is
+published under `claude` (tool calls, results and thinking included) and each
+point carries `t3_thread_id` and `t3_title`. The `t3` provider publishes only
+the threads, or parts of threads, that no transcript on this machine covers —
+an Antigravity-driven thread, say — with the same `t3_thread_id`, so one filter
+on that field returns a whole thread whichever provider each part came from.
+`ai log <t3-thread-id> --remote` reads it back that way. A session continued
+outside T3 simply keeps being published. When a transcript starts covering
+part of a thread T3 already published, T3's stored points for that thread are
+replaced; `ai ingest --dry-run` lists them as `would remove` first. The same
+rule covers Codex and Antigravity sessions wherever their ids match.
+
+Several machines can publish into one collection: every removal (`--cleanup`
+included) is restricted to points carrying this machine's hostname.
 
 **Points are payload-only — no embeddings are computed and no vectors are
 stored.** Search the result with Qdrant's payload filters (`content` and
 `title` carry full-text indexes; `session_id`, `provider`, `hostname`,
-`project_path`, `role` and `tool_name` are keyword indexes). `ai ingest`
+`project_path`, `role`, `tool_name` and `t3_thread_id` are keyword indexes). `ai ingest`
 refuses to write into a collection that declares vectors, because its points
 carry none.
 

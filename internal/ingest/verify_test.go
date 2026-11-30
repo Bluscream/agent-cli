@@ -264,3 +264,44 @@ func removeFixture(t *testing.T, home, id string) {
 		t.Fatalf("remove fixture: %v", err)
 	}
 }
+
+// A second machine publishing into the same collection has sessions with no
+// local conversation here. They are that machine's, not orphans: cleanup must
+// not list them, and must not delete them.
+func TestCleanupLeavesAnotherMachinesSessionsAlone(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	fake := newFakeQdrant(t)
+	cfg := testConfig(t, fake)
+	ingestFixture(t, home, fake, cfg, fixtureAID, "question", "answer")
+	removeFixture(t, home, fixtureAID)
+
+	const theirs = "eeeeeeee-5555-4555-8555-555555555555"
+	fake.mu.Lock()
+	fake.points["00000000-0000-8000-8000-0000000000aa"] = Payload{Provider: "claude", SessionID: theirs, Hostname: "nas", Content: "x"}
+	// The same session id on another machine is still that machine's.
+	fake.points["00000000-0000-8000-8000-0000000000bb"] = Payload{Provider: "claude", SessionID: fixtureAID, Hostname: "nas", Content: "y"}
+	fake.mu.Unlock()
+
+	orphans, err := Orphans(context.Background(), cfg, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(orphans) != 1 || orphans[0] != fixtureAID {
+		t.Fatalf("orphans = %v, want only this machine's %s", orphans, fixtureAID)
+	}
+	result, err := Cleanup(context.Background(), cfg, CleanupOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Points != 2 {
+		t.Errorf("removed %d points, want this machine's 2", result.Points)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	for _, id := range []string{"00000000-0000-8000-8000-0000000000aa", "00000000-0000-8000-8000-0000000000bb"} {
+		if _, ok := fake.points[id]; !ok {
+			t.Errorf("another machine's point %s was deleted", id)
+		}
+	}
+}

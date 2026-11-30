@@ -55,6 +55,8 @@ func payloadField(p Payload, key string) (string, bool) {
 		return p.Role, true
 	case "tool_name":
 		return p.ToolName, true
+	case "t3_thread_id":
+		return p.T3ThreadID, true
 	case "title":
 		return p.Title, true
 	case "content":
@@ -212,7 +214,7 @@ func (f *fakeQdrant) handle(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && pathTail(path) == "points/scroll":
 		f.scroll(w, r)
 	case r.Method == http.MethodPost && pathTail(path) == "facet":
-		f.facet(w)
+		f.facet(w, r)
 	case r.Method == http.MethodPost && strings.HasPrefix(pathTail(path), "points/count"):
 		f.count(w, r)
 	case r.Method == http.MethodPost && strings.HasPrefix(pathTail(path), "points/delete"):
@@ -299,10 +301,16 @@ func (f *fakeQdrant) deletePoints(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(`{"result":{"status":"acknowledged"}}`))
 }
 
-func (f *fakeQdrant) facet(w http.ResponseWriter) {
+func (f *fakeQdrant) facet(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Filter map[string]any `json:"filter"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
 	sessions := map[string]struct{}{}
-	for _, payload := range f.points {
-		sessions[payload.SessionID] = struct{}{}
+	for id, payload := range f.points {
+		if matchesFilter(id, payload, body.Filter) {
+			sessions[payload.SessionID] = struct{}{}
+		}
 	}
 	var hits []string
 	for session := range sessions {

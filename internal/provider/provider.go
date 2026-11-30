@@ -232,20 +232,28 @@ type TurnReader interface {
 	ReadTurns(summary ConversationSummary) ([]TurnInfo, error)
 }
 
-// OwnedSession names another provider's session that is also recorded, in
-// full, inside a conversation of the provider reporting it.
-type OwnedSession struct {
-	Provider  string // the provider whose transcript duplicates the owner's
+// LinkedSession ties an agent's own session to the conversation of the
+// provider that ran it (a T3 Code thread running the Claude agent).
+type LinkedSession struct {
+	Provider  string // the provider that reads the agent's own transcript
 	SessionID string // that provider's conversation id
-	OwnerID   string // the owning conversation's id
+	HostID    string // the hosting conversation's id
+	HostTitle string // the hosting conversation's title
 }
 
-// SessionOwner is an optional capability of a provider that drives other
-// agents and keeps its own complete record of what they did (T3 Code running
-// the Claude agent). Publishing both records stores every turn twice, so the
-// owner's copy is treated as canonical and the owned session is skipped.
-type SessionOwner interface {
-	OwnedSessions() ([]OwnedSession, error)
+// SessionHost is an optional capability of a provider that drives other
+// agents and keeps its own record of what they did. The agent's own
+// transcript is the canonical copy of those turns: it is the fuller record
+// and it keeps growing if the session is continued outside the host. The host
+// therefore says which sessions its conversations ran, so their turns can be
+// tagged with the hosting conversation, and can read a conversation without
+// the turns that belong to sessions already published from their own
+// transcripts.
+type SessionHost interface {
+	LinkedSessions() ([]LinkedSession, error)
+	// ReadTurnsWithout reads the conversation's turns, leaving out those that
+	// belong to the covered sessions (a subset of its LinkedSessions).
+	ReadTurnsWithout(summary ConversationSummary, covered []LinkedSession) ([]TurnInfo, error)
 }
 
 type Provider interface {

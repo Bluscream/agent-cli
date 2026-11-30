@@ -130,7 +130,10 @@ func Verify(ctx context.Context, cfg *Config, opts VerifyOptions) (*VerifyReport
 	}
 	started := time.Now()
 
-	work, _, listErrors := gatherWork(Options{Provider: opts.Provider, Since: opts.Since})
+	work, links, listErrors := gatherWork(Options{Provider: opts.Provider, Since: opts.Since})
+	// Expectations follow what ingestion publishes: a host thread is expected
+	// to hold only what its agents' own transcripts do not.
+	stored := (&pass{cfg: cfg, store: loadOffsets(cfg.OffsetsFile)}).stored
 	report.Local = len(work)
 	for _, failure := range listErrors {
 		report.Failed++
@@ -146,7 +149,7 @@ func Verify(ctx context.Context, cfg *Config, opts VerifyOptions) (*VerifyReport
 		}
 		local[item.summary.ID] = true
 
-		check := verifyOne(ctx, client, cfg, opts, item.provider, item.summary)
+		check := verifyOne(ctx, client, cfg, opts, item, links.planFor(item, stored))
 		applyCheck(report, check)
 
 		if opts.OnProgress != nil {
@@ -162,7 +165,7 @@ func Verify(ctx context.Context, cfg *Config, opts VerifyOptions) (*VerifyReport
 	// every date: narrowing the local side would report everything outside the
 	// filter as orphaned.
 	if opts.Provider == "" && opts.Since.IsZero() {
-		sessions, err := client.FacetValues(ctx, cfg.Collection, "session_id", maxFacetSessions)
+		sessions, err := client.FacetValues(ctx, cfg.Collection, "session_id", maxFacetSessions, ownSessions(cfg))
 		if err == nil {
 			report.RemoteSessions = len(sessions)
 			for _, id := range sessions {
@@ -190,9 +193,10 @@ func verifyOne(
 	client *qdrantClient,
 	cfg *Config,
 	opts VerifyOptions,
-	p provider.Provider,
-	summary provider.ConversationSummary,
+	item workItem,
+	how plan,
 ) ConversationCheck {
+	summary := item.summary
 	check := ConversationCheck{Provider: summary.Provider, ID: summary.ID, Title: summary.Title}
 
 	filter := buildFilter(QueryOptions{Provider: summary.Provider, SessionID: summary.ID})
@@ -204,7 +208,7 @@ func verifyOne(
 	}
 	check.Stored = stored
 
-	turns, err := readTurns(p, summary)
+	turns, err := how.read(item)
 	if err != nil {
 		check.Status = CheckError
 		check.Error = fmt.Sprintf("reading conversation: %v", err)
@@ -377,7 +381,7 @@ func Cleanup(ctx context.Context, cfg *Config, opts CleanupOptions) (*CleanupRes
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		filter := buildFilter(QueryOptions{Provider: opts.Provider, SessionID: id})
+		filter := buildFilter(QueryOptions{Provider: opts.Provider, SessionID: id, Hostname: cfg.Hostname})
 		// Counted before the delete: afterwards there is nothing left to count,
 		// and the collection total alone cannot attribute the change.
 		count, err := client.Count(ctx, cfg.Collection, filter)
@@ -408,18 +412,23 @@ func Cleanup(ctx context.Context, cfg *Config, opts CleanupOptions) (*CleanupRes
 	return result, nil
 }
 
+// ownSessions restricts an orphan search to what this machine published.
+// A collection can be shared: another machine's sessions have no local
+// conversation here either, and treating them as orphans would delete them.
+func ownSessions(cfg *Config) any {
+	return buildFilter(QueryOptions{Hostname: cfg.Hostname})
+}
+
 // Orphans returns session ids stored in the collection with no local
 // conversation. It lists conversations rather than parsing them, so it is cheap
 // next to a verification pass.
 func Orphans(ctx context.Context, cfg *Config, providerName string) ([]string, error) {
 	client := newQdrantClient(cfg)
-	sessions, err := client.FacetValues(ctx, cfg.Collection, "session_id", maxFacetSessions)
+	sessions, err := client.FacetValues(ctx, cfg.Collection, "session_id", maxFacetSessions, ownSessions(cfg))
 	if err != nil {
 		return nil, fmt.Errorf("enumerating stored sessions: %w", err)
 	}
 
-	// Duplicates are deliberately not "local": a session another provider's
-	// conversation replaces should not stay stored, so it counts as orphaned.
 	work, _, listErrors := gatherWork(Options{Provider: providerName})
 	if len(listErrors) > 0 {
 		// Treating an unlistable provider's conversations as absent would

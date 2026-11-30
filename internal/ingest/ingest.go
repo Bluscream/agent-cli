@@ -54,11 +54,9 @@ type ConversationResult struct {
 	Unchanged int    `json:"unchanged_points,omitempty"`
 	Skipped   bool   `json:"skipped"`
 	Error     string `json:"error,omitempty"`
-	// DuplicateOf names the conversation that also holds this one's turns, as
-	// "provider:id". Set only on a conversation whose stored points were
-	// removed (or, in a dry run, would be) because that copy is canonical.
-	DuplicateOf string `json:"duplicate_of,omitempty"`
-	// Removed is how many stored points that removal covers.
+	// Removed is how many stored points were deleted (in a dry run: would be)
+	// before publishing, because agent sessions of this host conversation are
+	// now published from their own transcripts. Points counts what remains.
 	Removed int64 `json:"removed_points,omitempty"`
 }
 
@@ -72,11 +70,10 @@ type Result struct {
 	Skipped       int    `json:"skipped"`
 	Points        int    `json:"points"`
 	Failed        int    `json:"failed"`
-	// Duplicates counts conversations left out because another provider holds
-	// the same turns. Retired counts those whose already-stored points were
-	// removed in this pass (in a dry run: would be), RemovedPoints how many.
-	Duplicates    int    `json:"duplicates"`
-	Retired       int    `json:"retired"`
+	// Replaced counts host conversations whose stored points were removed in
+	// this pass (in a dry run: would be) because their agent sessions are
+	// published natively; RemovedPoints is how many points that was.
+	Replaced      int    `json:"replaced"`
 	RemovedPoints int64  `json:"removed_points"`
 	Duration      string `json:"duration"`
 	// PointsBefore and PointsAfter are the collection's totals either side of
@@ -113,27 +110,29 @@ func Run(ctx context.Context, cfg *Config, opts Options) (*Result, error) {
 
 	// The work is gathered up front so progress has a denominator to report
 	// against; listing is cheap next to reading the transcripts themselves.
-	work, duplicates, listErrors := gatherWork(opts)
+	work, links, listErrors := gatherWork(opts)
 	result.Conversations = len(work)
-	result.Duplicates = len(duplicates)
 	for _, failure := range listErrors {
 		result.Failed++
 		result.Details = append(result.Details, failure)
 	}
 
-	store := loadOffsets(cfg.OffsetsFile)
 	started := time.Now()
-
-	var redactor *Redactor
-	if !opts.NoRedact {
-		redactor = NewRedactor()
+	run := &pass{
+		client: client, cfg: cfg, opts: opts, links: links,
+		store:      loadOffsets(cfg.OffsetsFile),
+		wouldStore: map[string]bool{},
 	}
+	if !opts.NoRedact {
+		run.redactor = NewRedactor()
+	}
+	store := run.store
 
 	for _, item := range work {
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		detail := ingestOne(ctx, client, cfg, store, opts, redactor, item.provider, item.summary)
+		detail := run.ingestOne(ctx, item)
 		applyResult(result, detail)
 
 		if opts.OnProgress != nil {
@@ -143,25 +142,6 @@ func Run(ctx context.Context, cfg *Config, opts Options) (*Result, error) {
 				Points:  result.Points,
 				Elapsed: time.Since(started),
 				Result:  detail,
-			})
-		}
-	}
-
-	// After publishing, never before: a duplicate's points are removed only
-	// once the copy that replaces them is known to be stored.
-	for _, item := range duplicates {
-		if err := ctx.Err(); err != nil {
-			return result, err
-		}
-		retired, ok := retireDuplicate(ctx, client, cfg, store, opts, item)
-		if !ok {
-			continue
-		}
-		applyRetired(result, retired)
-		if opts.OnProgress != nil {
-			opts.OnProgress(ProgressEvent{
-				Done: len(work), Total: len(work), Points: result.Points,
-				Elapsed: time.Since(started), Result: retired,
 			})
 		}
 	}
@@ -193,54 +173,86 @@ func remotePoints(ctx context.Context, client *qdrantClient, collection string) 
 	return info.PointsCount
 }
 
+// pass is the state one ingestion pass carries from conversation to conversation.
+type pass struct {
+	client   *qdrantClient
+	cfg      *Config
+	store    *offsetStore
+	opts     Options
+	redactor *Redactor
+	links    *sessionLinks
+	// wouldStore holds what a dry run would have published, so that the rest
+	// of the dry run plans as the real pass will.
+	wouldStore map[string]bool
+}
+
+// stored reports whether this machine has published points for a conversation.
+func (r *pass) stored(key string) bool {
+	if r.wouldStore[key] {
+		return true
+	}
+	record, ok := r.store.Records[key]
+	return ok && record.Collection == r.cfg.Collection && record.Points > 0
+}
+
 // ingestOne publishes a single conversation, reporting rather than returning
 // an error so one bad transcript cannot end the pass.
-func ingestOne(
-	ctx context.Context,
-	client *qdrantClient,
-	cfg *Config,
-	store *offsetStore,
-	opts Options,
-	redactor *Redactor,
-	p provider.Provider,
-	summary provider.ConversationSummary,
-) ConversationResult {
+func (r *pass) ingestOne(ctx context.Context, item workItem) ConversationResult {
+	summary := item.summary
 	out := ConversationResult{Provider: summary.Provider, ID: summary.ID, Title: summary.Title}
 	key := offsetKey(summary.Provider, summary.ID)
+	how := r.links.planFor(item, r.stored)
+	state := offsetState{UpdatedAt: summary.UpdatedAt, SizeBytes: summary.TotalSizeBytes, Variant: how.variant, Covered: how.coveredKey}
 
-	if !opts.Force && store.upToDate(key, cfg.Collection, summary.UpdatedAt, summary.TotalSizeBytes) {
+	if !r.opts.Force && r.store.upToDate(key, r.cfg.Collection, state) {
 		out.Skipped = true
 		return out
 	}
 
-	turns, err := readTurns(p, summary)
+	turns, err := how.read(item)
 	if err != nil {
 		out.Error = fmt.Sprintf("reading conversation: %v", err)
 		return out
 	}
-
-	points := turnsToPoints(cfg, summary, turns, redactor)
+	points := turnsToPoints(r.cfg, summary, turns, r.redactor)
+	how.tag(points, r.redactor)
 	out.Points = len(points)
-	if len(points) == 0 {
-		// Nothing to publish, but the state was still examined at this size.
-		store.record(key, cfg.Collection, summary.UpdatedAt, summary.TotalSizeBytes, 0)
+
+	// Coverage moved since this conversation was last published: what is
+	// stored for it no longer matches what it should hold.
+	replaced := false
+	if previous, ok := r.store.Records[key]; ok && previous.Collection == r.cfg.Collection && previous.Covered != how.coveredKey {
+		removed, err := clearSuperseded(ctx, r.client, r.cfg, summary, r.opts.DryRun)
+		if err != nil {
+			out.Error = err.Error()
+			return out
+		}
+		out.Removed, replaced = removed, true
+	}
+	if r.opts.DryRun {
+		r.wouldStore[key] = len(points) > 0
 		return out
 	}
-	if opts.DryRun {
+	if len(points) == 0 {
+		// Nothing to publish, but the state was still examined at this size.
+		r.store.record(key, r.cfg.Collection, state, 0)
+		// A thread wholly published from its agents' transcripts has nothing
+		// of its own to report on every pass.
+		out.Skipped = len(how.covered) > 0 && out.Removed == 0
 		return out
 	}
 
 	pending := points
-	if !opts.Force {
-		pending = opts.sent.pending(key, points)
+	if !r.opts.Force && !replaced {
+		pending = r.opts.sent.pending(key, points)
 	}
-	if err := client.Upsert(ctx, cfg.Collection, pending); err != nil {
+	if err := r.client.Upsert(ctx, r.cfg.Collection, pending); err != nil {
 		out.Error = err.Error()
 		return out
 	}
-	opts.sent.stored(key, points)
+	r.opts.sent.stored(key, points)
 	out.Unchanged = len(points) - len(pending)
-	store.record(key, cfg.Collection, summary.UpdatedAt, summary.TotalSizeBytes, len(points))
+	r.store.record(key, r.cfg.Collection, state, len(points))
 	return out
 }
 
@@ -272,6 +284,10 @@ func applyResult(result *Result, detail ConversationResult) {
 	default:
 		result.Published++
 		result.Points += detail.Points - detail.Unchanged
+	}
+	if detail.Error == "" && detail.Removed > 0 {
+		result.Replaced++
+		result.RemovedPoints += detail.Removed
 	}
 
 	// Skipped conversations are the common case; recording them would bury the

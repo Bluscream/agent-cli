@@ -14,6 +14,7 @@ import (
 // needs: the tool's name, its input as JSON and its output as text.
 type itemRow struct {
 	Type      string `json:"type"`
+	Thread    string `json:"provider_thread"`
 	At        string `json:"at"`
 	MessageID string `json:"message_id"`
 	Tool      string `json:"tool"`
@@ -32,6 +33,7 @@ type itemRow struct {
 // of a short command.
 const itemsQuery = `
 SELECT type,
+       COALESCE(provider_thread_id, '') AS provider_thread,
        COALESCE(json_extract(payload_json, '$.startedAt'), updated_at) AS at,
        COALESCE(json_extract(payload_json, '$.messageId'), '') AS message_id,
        CASE type WHEN 'dynamic_tool'
@@ -106,11 +108,12 @@ type timeline struct {
 	index    map[string]int // message id → position in messages
 	next     int            // first message not yet emitted
 	step     int            // step that non-message items attach to
+	covered  coverage       // what is published from the agents' own transcripts
 	turns    []provider.TurnInfo
 }
 
-func newTimeline(messages []messageRow) *timeline {
-	t := &timeline{messages: messages, index: make(map[string]int, len(messages)), step: -1}
+func newTimeline(messages []messageRow, covered coverage) *timeline {
+	t := &timeline{messages: messages, index: make(map[string]int, len(messages)), step: -1, covered: covered}
 	for i, m := range messages {
 		t.index[m.ID] = i
 	}
@@ -120,8 +123,15 @@ func newTimeline(messages []messageRow) *timeline {
 // emitThrough appends every message not yet emitted up to position k. A
 // message with no item of its own (a server notification) is carried along
 // here, ahead of the next message that has one.
-func (t *timeline) emitThrough(k int) {
+//
+// A covered message is passed over but still counted: steps are positions
+// among all of the thread's messages, so what remains keeps the step, and the
+// point id, it had before any of the thread was covered.
+func (t *timeline) emitThrough(k int, skipLast bool) {
 	for ; t.next <= k && t.next < len(t.messages); t.next++ {
+		if (t.next == k && skipLast) || (t.next < k && t.covered.whole) {
+			continue
+		}
 		m := t.messages[t.next]
 		t.turns = append(t.turns, provider.TurnInfo{
 			StepIndex: t.next,
@@ -138,27 +148,31 @@ func (t *timeline) emitThrough(k int) {
 func (t *timeline) add(row itemRow) {
 	if row.isMessage() {
 		if k, ok := t.index[row.MessageID]; ok {
-			t.emitThrough(k)
+			t.emitThrough(k, t.covered.covers(row.Thread))
 		}
 		return
 	}
 	if t.step < 0 {
 		// An item ahead of every message still needs a step to belong to, and
 		// the first message must stay first within it.
-		t.emitThrough(0)
+		t.emitThrough(0, t.covered.whole)
+	}
+	if t.covered.covers(row.Thread) {
+		return
 	}
 	if turn, ok := row.turn(t.step); ok {
 		t.turns = append(t.turns, turn)
 	}
 }
 
-// readTurns returns a thread's messages, reasoning and tool executions in order.
-func readTurns(threadID string) ([]provider.TurnInfo, error) {
+// readTurns returns a thread's messages, reasoning and tool executions in
+// order, without whatever covered says is published elsewhere.
+func readTurns(threadID string, covered coverage) ([]provider.TurnInfo, error) {
 	var messages []messageRow
 	if err := sqlite.Query(dbPath(), messagesQuery, &messages, threadID); err != nil {
 		return nil, err
 	}
-	t := newTimeline(messages)
+	t := newTimeline(messages, covered)
 	err := sqlite.Each(dbPath(), itemsQuery, func(row itemRow) error {
 		t.add(row)
 		return nil
@@ -166,11 +180,11 @@ func readTurns(threadID string) ([]provider.TurnInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	t.emitThrough(len(messages) - 1)
+	t.emitThrough(len(messages), false)
 	return t.turns, nil
 }
 
 // ReadTurns implements provider.TurnReader.
 func (p *Provider) ReadTurns(summary provider.ConversationSummary) ([]provider.TurnInfo, error) {
-	return readTurns(summary.ID)
+	return readTurns(summary.ID, coverage{})
 }

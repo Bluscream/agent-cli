@@ -144,6 +144,30 @@ Memory:
 - A watch now sends only what changed. With tool calls the live thread here is 7,763 points, and every pass re-sent all of them (7 s and about 15 MB a minute while it was in use). The watcher keeps one hash per point it has stored, in turn order, and a pass upserts only points that are new or differ; `--force` and one-shot runs send everything as before. The memory is the process's own knowledge of its writes and is not persisted. `TestWatchSendsOnlyNewAndChangedPoints`.
 - Not done: a changed conversation is still re-read whole from its source. Reading only new turns would need a per-conversation resume position in the offset store.
 
+## Agent transcripts canonical; Claude tool calls (2026-11-30, later)
+
+The dedupe direction above was inverted at the owner's request: the agent's own transcript is the canonical copy and T3 fills in only what no transcript covers. The earlier section describes what was built first; this one describes what is in the tree.
+
+Claude reader:
+
+- `readClaudeTurns` (baselined at 156 lines) is replaced by `turns.go`; the baseline entry is gone. A `tool_use` block becomes a turn with role `tool`, the tool's name and its input as `ToolArguments`; the `tool_result` that answers it, found by `tool_use_id` in a later record, becomes that turn's content. A result whose call is not in the file (resumed or compacted session) is kept as a `tool_result` turn. Thinking stays on the turn it belongs to, and is a turn of its own when the record holds nothing else. Image blocks, in user messages and in tool results, become `[image omitted]`. The inline `[Tool Call: name]` marker is no longer written.
+- Point identity did not need renumbering. The old reader produced at most one turn per record, at (record number, 0): its text and thinking, or just the marker. The new reader still opens every such record's step with a turn — the text/thinking turn, or the first tool call when there is no text — so each stored point is overwritten in place, and results add nothing at their own step. `TestEveryStepTheOldReaderFilledStillOpensWithATurn`; checked on the live collection with `ai ingest verify` (below).
+- Existing collections pick this up without `--force`: the offset record now carries a reader version per provider, and a record written by an older reader is not up to date. `TestOlderReaderVersionIsRepublished`.
+
+Linking instead of skipping:
+
+- `SessionOwner`/`OwnedSession` are replaced by `SessionHost`/`LinkedSession`. T3 reports each agent session with its thread id and title. Ingestion tags the agent's points with `t3_thread_id` and `t3_title` (keyword index on `t3_thread_id`, added to the one collection by the existing index step), and tags T3's own points the same way.
+- T3 publishes a thread without the parts already published from an agent transcript. Coverage is per provider thread (`turn_items.provider_thread_id` → `nativeThreadRef.nativeId`), or the whole thread for a subagent thread. A session counts as covered only once this machine has stored points for it, so a turn is never stored zero times; hosts are processed after agents so that holds within one pass, and a dry run plans the same way. A thread all of whose agent sessions are covered publishes nothing, notifications included; a thread with an agent whose session id T3 never recorded is never treated as wholly covered.
+- Uncovered messages keep the step they have in the whole thread. When a thread's coverage changes, its stored T3 points are deleted and what remains is published again: ids within a step depend on what precedes them, so replacing is the only way to leave nothing stale. The dry run reports each such thread with the points that go and the points it keeps.
+- A session continued outside T3 needs no special case now: its transcript is what is published, later turns included. `TestSessionContinuedOutsideItsThreadIsPublishedWhole`.
+- A thread rename retags the agent's points although their transcript did not change (the link is part of the offset record).
+- `ai log <thread id> --remote` returns every turn of a thread across providers, ordered by time. `--t3-thread` on `ai history`/`ai search` was not added: both command functions are on the size baseline and may not grow, and splitting them is a separate change.
+
+Shared collection (a second machine now publishes into `ai_history`):
+
+- `ai ingest --cleanup` and `ai ingest verify` enumerated every session in the collection and called those with no local conversation orphans — which is every session another machine published. Orphan search, cleanup deletes and the thread replacement above are now restricted to points carrying this machine's hostname. `TestCleanupLeavesAnotherMachinesSessionsAlone`.
+- Still shared: point ids do not include the hostname, so two machines holding the same session file would overwrite each other's points for it.
+
 ## Remaining work, in order
 
 ### Data mutations and recovery
@@ -161,7 +185,7 @@ Memory:
 - Centralize provider selection and argument validation; remove shadowed global/local flags. Resolve ambiguous prefixes instead of selecting the first match. Define `--last`, zero/negative limits, and mutually exclusive mutations consistently.
 - Make JSON/compact output consistent for mutations, errors, empty arrays, and debug data. CSV currently mixes data with footnotes/headings in several commands. Apply color options before constructing styled values; keep ANSI sequences out of machine output.
 - Return partial errors explicitly instead of silently skipping provider failures. Stop representing unavailable counts/timestamps/quotas as real zeros/current times. Conversation message counts now use the `CountUnknown` sentinel; timestamps and quotas still fabricate values.
-- Tool-call turns that are recorded apart from their result (Antigravity's planner calls) have arguments but no text, and `turnsToPoints` drops them, so those arguments are not searchable remotely. Claude transcripts still reduce a tool call to `[Tool Call: name]` and drop tool results.
+- Tool-call turns that are recorded apart from their result (Antigravity's planner calls) have arguments but no text, and `turnsToPoints` drops them, so those arguments are not searchable remotely. (Claude tool calls and results are read since the later 2026-11-30 change.)
 - Separate full transcripts from previews and summaries. Preserve tool calls/results, roles, channels, call IDs, and timestamps. Add scanner-error handling and bounded/streaming reads without silently losing long records.
 - Handoffs need the actual initial goal, latest user instruction, complete final response, source provenance, open tasks, and accurate touched artifacts. Current heuristics do not establish task completion.
 - Remove guessed model context windows/tiers and guessed quota resets; expose source, age, and uncertainty. Properly parse TOML rather than scanning `model =` lines.

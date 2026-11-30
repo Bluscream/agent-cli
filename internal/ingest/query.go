@@ -18,8 +18,12 @@ type QueryOptions struct {
 	Role      string
 	Text      string
 	SessionID string
-	Since     time.Time
-	Limit     int
+	// T3Thread matches every turn of one T3 Code thread, across providers.
+	T3Thread string
+	// Hostname restricts to points one machine published.
+	Hostname string
+	Since    time.Time
+	Limit    int
 }
 
 // RemoteMatch is one matching turn from the collection.
@@ -54,6 +58,8 @@ func buildFilter(opts QueryOptions) any {
 	add("session_id", opts.SessionID)
 	add("role", opts.Role)
 	add("project_path", opts.Workspace)
+	add("t3_thread_id", opts.T3Thread)
+	add("hostname", opts.Hostname)
 
 	if opts.Text != "" {
 		must = append(must, map[string]any{"key": "content", "match": map[string]any{"text": opts.Text}})
@@ -261,7 +267,7 @@ const maxFacetSessions = 10000
 // remote lookups accept the same identifiers as local ones. It returns the
 // query unchanged when it already matches a stored session exactly.
 func resolveSessionID(ctx context.Context, cfg *Config, client *qdrantClient, query string) (string, error) {
-	sessions, err := client.FacetValues(ctx, cfg.Collection, "session_id", maxFacetSessions)
+	sessions, err := client.FacetValues(ctx, cfg.Collection, "session_id", maxFacetSessions, nil)
 	if err != nil {
 		// Without the facet endpoint the exact ID is still worth trying.
 		return query, nil
@@ -288,6 +294,57 @@ func resolveSessionID(ctx context.Context, cfg *Config, client *qdrantClient, qu
 	}
 }
 
+// scrollPayloads reads every stored turn matching the options.
+func scrollPayloads(ctx context.Context, client *qdrantClient, cfg *Config, opts QueryOptions) ([]Payload, error) {
+	var payloads []Payload
+	var offset any
+	for {
+		result, err := client.Scroll(ctx, cfg.Collection, scrollRequest{
+			Filter:      buildFilter(opts),
+			Limit:       scrollPageSize,
+			Offset:      offset,
+			WithPayload: true,
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, point := range result.Points {
+			payloads = append(payloads, point.Payload)
+		}
+		if result.NextPageOffset == nil || len(result.Points) == 0 {
+			return payloads, nil
+		}
+		offset = result.NextPageOffset
+	}
+}
+
+// sortPayloads puts stored turns in reading order. Points come back in id
+// order, which is a hash. Within one session the step is the order; several
+// turns can share a step (a message and the tool calls that followed it), and
+// there their timestamps decide, the message first when the one-second
+// resolution ties. A thread spanning several sessions has no common step
+// numbering, so time leads and the step only breaks ties.
+func sortPayloads(payloads []Payload, acrossSessions bool) {
+	sort.SliceStable(payloads, func(i, j int) bool {
+		a, b := payloads[i], payloads[j]
+		if acrossSessions {
+			if a.CreatedAt != b.CreatedAt {
+				return a.CreatedAt < b.CreatedAt
+			}
+			if a.SessionID != b.SessionID {
+				return a.SessionID < b.SessionID
+			}
+		}
+		if a.StepIndex != b.StepIndex {
+			return a.StepIndex < b.StepIndex
+		}
+		if a.CreatedAt != b.CreatedAt {
+			return a.CreatedAt < b.CreatedAt
+		}
+		return a.ToolName == "" && b.ToolName != ""
+	})
+}
+
 // RemoteConversation rebuilds one conversation's turns from the collection.
 func RemoteConversation(ctx context.Context, cfg *Config, sessionID string) (*provider.ConversationDetail, error) {
 	client := newQdrantClient(cfg)
@@ -300,45 +357,23 @@ func RemoteConversation(ctx context.Context, cfg *Config, sessionID string) (*pr
 		return nil, err
 	}
 
-	var payloads []Payload
-	var offset any
-	for {
-		result, scrollErr := client.Scroll(ctx, cfg.Collection, scrollRequest{
-			Filter:      buildFilter(QueryOptions{SessionID: sessionID}),
-			Limit:       scrollPageSize,
-			Offset:      offset,
-			WithPayload: true,
-		})
-		if scrollErr != nil {
-			return nil, scrollErr
-		}
-		for _, point := range result.Points {
-			payloads = append(payloads, point.Payload)
-		}
-		if result.NextPageOffset == nil || len(result.Points) == 0 {
-			break
-		}
-		offset = result.NextPageOffset
+	// A T3 Code thread's turns are stored under whichever provider's
+	// transcript each part came from, so its id is tried as a thread first:
+	// as a session it would return only the part T3 itself published.
+	payloads, err := scrollPayloads(ctx, client, cfg, QueryOptions{T3Thread: sessionID})
+	if err != nil {
+		return nil, err
 	}
-
+	wholeThread := len(payloads) > 0
+	if !wholeThread {
+		if payloads, err = scrollPayloads(ctx, client, cfg, QueryOptions{SessionID: sessionID}); err != nil {
+			return nil, err
+		}
+	}
 	if len(payloads) == 0 {
 		return nil, fmt.Errorf("no ingested conversation matches %q in %s", sessionID, cfg.Collection)
 	}
-
-	// Points come back in id order, which is a hash; step order is the only
-	// meaningful reading order for a transcript.
-	// Several turns can share a step (a message and the tool calls that
-	// followed it); within one, their timestamps give the order.
-	sort.SliceStable(payloads, func(i, j int) bool {
-		if payloads[i].StepIndex != payloads[j].StepIndex {
-			return payloads[i].StepIndex < payloads[j].StepIndex
-		}
-		if payloads[i].CreatedAt != payloads[j].CreatedAt {
-			return payloads[i].CreatedAt < payloads[j].CreatedAt
-		}
-		// Stored times have one-second resolution; the message opens its step.
-		return payloads[i].ToolName == "" && payloads[j].ToolName != ""
-	})
+	sortPayloads(payloads, wholeThread)
 
 	detail := &provider.ConversationDetail{
 		Summary: provider.ConversationSummary{

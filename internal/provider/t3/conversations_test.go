@@ -18,7 +18,7 @@ CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT, project_id TEXT
 CREATE TABLE orchestration_v2_projection_messages(message_id TEXT, thread_id TEXT, role TEXT,
   created_at TEXT, updated_at TEXT, payload_json TEXT);
 CREATE TABLE orchestration_v2_projection_turn_items(turn_item_id TEXT PRIMARY KEY, thread_id TEXT,
-  ordinal INTEGER, type TEXT, status TEXT, updated_at TEXT, payload_json TEXT);
+  ordinal INTEGER, type TEXT, status TEXT, updated_at TEXT, payload_json TEXT, provider_thread_id TEXT);
 CREATE TABLE orchestration_v2_projection_provider_threads(provider_thread_id TEXT PRIMARY KEY,
   thread_id TEXT, driver TEXT, payload_json TEXT);
 INSERT INTO projection_projects VALUES('p1','proj','/work/proj');

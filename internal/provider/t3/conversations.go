@@ -134,7 +134,7 @@ func (p *Provider) GetConversation(id string) (*provider.ConversationDetail, err
 	if err != nil {
 		return nil, err
 	}
-	turns, err := readTurns(summary.ID)
+	turns, err := readTurns(summary.ID, coverage{})
 	if err != nil {
 		return nil, err
 	}

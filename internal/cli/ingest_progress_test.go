@@ -115,18 +115,19 @@ func TestProgressIsPlainWhenNotInteractive(t *testing.T) {
 	}
 }
 
-// A removed duplicate is the one destructive thing a pass does; the line must
-// say what went and what replaces it, and a dry run must not read as done.
-func TestProgressNamesARemovedDuplicateAndItsOwner(t *testing.T) {
+// Removing a host thread's superseded points is the one destructive thing a
+// pass does; the line must say what went and what stays, and a dry run must
+// not read as done.
+func TestProgressNamesRemovedPointsAndWhatRemains(t *testing.T) {
 	t.Parallel()
 	event := ingest.ProgressEvent{Done: 1, Total: 1, Result: ingest.ConversationResult{
-		Provider: "claude", ID: "abcdef1234", DuplicateOf: "t3:thread-1", Removed: 42,
+		Provider: "t3", ID: "abcdef1234", Title: "a thread", Removed: 42, Points: 7,
 	}}
 
 	out := &bytes.Buffer{}
 	newIngestProgress(out, false).Handle(event)
 	got := out.String()
-	for _, want := range []string{"removed", "claude", "abcdef12", "42 pts", "duplicate of t3:thread-1"} {
+	for _, want := range []string{"removed", "t3", "abcdef12", "42 pts", "keeps 7 of its own", "a thread"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("line %q lacks %q", got, want)
 		}
