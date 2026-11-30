@@ -97,6 +97,10 @@ func (w *Watcher) Close() error {
 	return w.notify.Close()
 }
 
+// maxWaitFactor caps how long a continuous burst can postpone a pass, as a
+// multiple of the debounce: with the default 5s, at most a minute.
+const maxWaitFactor = 12
+
 // Run ingests once, then again whenever transcripts change, until ctx is done.
 // Bursts of writes are coalesced into a single pass: a transcript is appended to
 // on every turn, and ingesting per write would republish the same conversation
@@ -112,6 +116,7 @@ func (w *Watcher) Run(ctx context.Context) error {
 	}
 	defer timer.Stop()
 	pending := false
+	var burstStart time.Time
 
 	for {
 		select {
@@ -134,6 +139,11 @@ func (w *Watcher) Run(ctx context.Context) error {
 			}
 			if !pending {
 				pending = true
+				burstStart = time.Now()
+			} else if time.Since(burstStart) >= w.debounce*maxWaitFactor {
+				// A database written on every streamed token never goes quiet;
+				// let the armed timer fire instead of postponing it forever.
+				continue
 			} else if !timer.Stop() {
 				select {
 				case <-timer.C:

@@ -264,7 +264,14 @@ ai ingest status               # destination health and local offset state
 | `AI_INGEST_HOSTNAME` | Recorded on each point; defaults to the system hostname. |
 | `AI_INGEST_OFFSETS` | Offset store path (default `~/.cache/agent-cli/ingest-offsets.json`). |
 
-On a systemd machine these belong in `~/.config/environment.d/`.
+On a systemd machine these belong in `~/.config/environment.d/`, and
+`scripts/systemd/ai-ingest.service` runs `ai ingest --watch` as a user service
+(install instructions are in the unit file).
+
+T3 Code threads are read from `~/.t3/userdata/statev2.sqlite` (read-only) as
+provider `t3`, one conversation per thread. Threads run with the Claude agent
+also appear in `~/.claude/projects`, so their text can exist under both
+providers; the `t3` copy carries the T3 thread title and id.
 
 **Points are payload-only — no embeddings are computed and no vectors are
 stored.** Search the result with Qdrant's payload filters (`content` and
@@ -348,7 +355,7 @@ executables run on the host so a containerized Go launcher cannot silently skip
 SQLite integration tests. Skipped tests fail the build.
 
 Requires Bash, Go, Git, Python 3, SQLite 3, `timeout`, and `install`. The default
-Go toolchain is pinned to `go1.26.8`; first use may download it and analysis tools.
+Go toolchain is pinned to `go1.26.11`; first use may download it and analysis tools.
 Use `BINDIR` to choose the install directory and `VERSION` to override the Git
 revision label. Logs and `summary.txt` are under `bin/build-logs/`. Failed checks
 leave the installed executable untouched. These automated gates complement the

@@ -1,0 +1,19 @@
+# Keeps every provider's transcripts (Claude, Codex, Antigravity, T3 Code)
+# flowing into Qdrant. Configuration comes from ~/.config/environment.d/
+# (AI_INGEST_QDRANT_URL etc.); without it `ai ingest` exits successfully and
+# Restart=on-failure leaves it stopped.
+#
+# Install: cp scripts/systemd/ai-ingest.service ~/.config/systemd/user/
+#          systemctl --user daemon-reload && systemctl --user enable --now ai-ingest
+[Unit]
+Description=Publish AI conversation transcripts to Qdrant (ai ingest --watch)
+After=network-online.target
+
+[Service]
+ExecStart=%h/.local/bin/ai ingest --watch
+Restart=on-failure
+RestartSec=30
+Nice=10
+
+[Install]
+WantedBy=default.target

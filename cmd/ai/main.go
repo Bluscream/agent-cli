@@ -11,6 +11,7 @@ import (
 	_ "agentcli.local/ai/internal/provider/antigravity"
 	_ "agentcli.local/ai/internal/provider/claude"
 	_ "agentcli.local/ai/internal/provider/codex"
+	_ "agentcli.local/ai/internal/provider/t3"
 )
 
 func main() {

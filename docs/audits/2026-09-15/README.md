@@ -92,6 +92,17 @@ Enforcing it outright would have failed on code nobody is touching, including wo
 
 Splitting the 34 baselined functions — mostly cobra constructors whose `RunE` closure holds the whole command body — remains outstanding.
 
+## T3 Code provider (2026-11-30)
+
+- New provider `t3` (`internal/provider/t3`) reads T3 Code's `~/.t3/userdata/statev2.sqlite` through `internal/sqlite`, so the database is only ever opened `-readonly`. One conversation per non-deleted thread: title, model from `modelSelection`, workspace from the thread's worktree or its project root, messages from `orchestration_v2_projection_messages` (`payload_json.text`, ordered by creation). Turn items (tool calls) are not read yet.
+- Change detection for ingestion: `UpdatedAt` is the later of the thread row and its newest message, `TotalSizeBytes` the summed UTF-8 byte length of message text, so a streamed reply that edits a message in place is still re-ingested.
+- T3 has no memories, skills, plugins, limits, models or accounts of its own: listings return empty, every mutation returns an explicit "not supported" error, and recovery is unsupported rather than reporting a database it never checked as healthy.
+- Overlap: threads run with the Claude agent are also written to `~/.claude/projects`, so their text exists under both providers. They are not deduplicated; the `t3` copy carries T3's thread title and id.
+- `ingest --watch` debounce was trailing-only, so a file written more often than the debounce (the T3 database while any reply streams) postponed every pass indefinitely. A burst may now postpone a pass by at most 12 debounces; `TestWatchPassesDuringContinuousWrites` fails without this.
+- `scripts/systemd/ai-ingest.service` runs `ai ingest --watch` as a user service.
+- Gate: the vulnerability step began failing on advisories published after the last build (Go stdlib html/template, net/http, crypto/x509; `golang.org/x/text` v0.39.0). The toolchain pin moved to go1.26.11 and x/text to v0.41.0; the step was not relaxed.
+- Live check: the first ingest published 127 threads / 5,618 points (collection 490,956 → 496,574, `provider=t3` count 5,618) and an immediate rerun skipped all 127.
+
 ## Remaining work, in order
 
 ### Data mutations and recovery
