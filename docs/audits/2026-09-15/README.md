@@ -185,6 +185,15 @@ The NAS's T3 container runs agents under several Claude config dirs (`~/.claude_
 - Memories and the busy check still read only `~/.claude/projects`.
 - Live result on the NAS (`hostname=nas`, one watcher reading all three Claude dirs, the others `--provider codex`): the dry run listed 109 T3 threads, 25,295 points, as superseded (927 of their own points kept), which was exactly the set from a separate count by `session_id`. The real pass removed them. t3 25,591 → 1,223, claude 28,319 unchanged, total 53,910 → 29,542. The remaining `t3` hits of a phrase from a covered thread are T3's own items (background-command notices, messages typed into the thread), which no transcript holds.
 
+## Every login of an agent, and Windows (2026-12-30, Pi and Windows PC)
+
+The Pi and the Windows PC keep their T3 agents' transcripts in `~/.claude_cpa` and `~/.codex_cpa`, which `ai` did not read.
+
+- `provider.AgentHomes` finds `~/.claude_<profile>` and `~/.codex_<profile>` beside the default homes. Claude and Codex listing, watch roots and Codex artifacts use all of them; a directory reached under two names is read once. A conversation held by two homes is listed once, from the copy updated last (before, the later directory won). `TestAgentHomesFindsEveryProfileOnce`, `TestEveryCodexHomeIsRead`, `TestSiblingHomesAreReadAndTheNewestCopyWins`.
+- Purging is unchanged and stays confined to `~/.claude/projects` and `~/.codex`: for a conversation of another home it removes nothing and warns.
+- Windows: Claude Desktop's and Antigravity's data are read from `%APPDATA%`; the redactor drops the computer name from the account name, which otherwise never matched; `sqlite3.exe`'s line endings are normalised; a drive in a `file://` workspace is stored as a path.
+- `scripts/build.sh` also builds `bin/ai-arm64`.
+
 ## Remaining work, in order
 
 ### Data mutations and recovery

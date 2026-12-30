@@ -7,7 +7,8 @@ usage() {
 Usage: scripts/build.sh [--deploy] [--help]
 
 Check formatting, modules, vet, Staticcheck, race/debug tests (on the host),
-release/debug builds (Linux, plus a Windows amd64 ai.exe with its own vet),
+release/debug builds (Linux, plus Linux arm64 and a Windows amd64 ai.exe with
+its own vet),
 binary vulnerabilities, and isolated CLI smoke tests.
 --deploy atomically installs the validated Linux executable, and ai.exe into
 WINBINDIR when that directory exists.
@@ -107,6 +108,7 @@ run race-tests host_tests release
 run debug-tests host_tests debug
 run release-build go build -trimpath -ldflags "-s -w -X agentcli.local/ai/internal/cli.Version=$version" -o "$work/ai" ./cmd/ai
 run debug-build go build -trimpath -tags debug -ldflags "-X agentcli.local/ai/internal/cli.Version=$version-debug" -o "$work/ai-debug" ./cmd/ai
+run arm64-build env GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X agentcli.local/ai/internal/cli.Version=$version" -o "$work/ai-arm64" ./cmd/ai
 run windows-vet env GOOS=windows GOARCH=amd64 go vet ./...
 run windows-build env GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w -X agentcli.local/ai/internal/cli.Version=$version" -o "$work/ai.exe" ./cmd/ai
 run vulnerabilities go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 -mode=binary "$work/ai"
@@ -118,6 +120,7 @@ run shell-syntax bash -n scripts/build.sh
 # Promote only verified artifacts. Staging under bin keeps renames on one filesystem.
 mv -f -- "$work/ai" "$root/bin/ai"
 mv -f -- "$work/ai-debug" "$root/bin/ai-debug"
+mv -f -- "$work/ai-arm64" "$root/bin/ai-arm64"
 mv -f -- "$work/ai.exe" "$root/bin/ai.exe"
 if "$deploy"; then
   step=deploy

@@ -119,7 +119,8 @@ func Scalar(path, stmt string, args ...string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	out = strings.TrimRight(out, "\n")
+	// sqlite3.exe ends lines with \r\n.
+	out = strings.TrimRight(strings.ReplaceAll(out, "\r\n", "\n"), "\n")
 	if out == "" {
 		return nil, nil
 	}

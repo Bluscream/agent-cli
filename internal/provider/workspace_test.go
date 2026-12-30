@@ -18,6 +18,9 @@ func TestParseWorkspaceNormalisesSchemeAndPath(t *testing.T) {
 		{"/run/media/other/../project", "/run/media/project"},
 		{"file:///run/media/project//", "/run/media/project"},
 		{"  /run/media/project  ", "/run/media/project"},
+		// Windows drives: the URI's leading slash is not part of the path.
+		{"file:///c%3A/Users/x", filepath.FromSlash("c:/Users/x")},
+		{"file:///C:/Users/x/", filepath.FromSlash("C:/Users/x")},
 		{"", ""},
 		{"file://", ""},
 		{".", ""},

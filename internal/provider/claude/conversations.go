@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -16,7 +17,7 @@ import (
 
 func (p *ClaudeProvider) ListConversations(opts provider.HistoryOptions) ([]provider.ConversationSummary, error) {
 	home, _ := os.UserHomeDir()
-	sessionsDir := filepath.Join(home, ".config/Claude/claude-code-sessions")
+	sessionsDir := desktopSessionsDir(home)
 
 	convos := make(map[string]*provider.ConversationSummary)
 
@@ -48,17 +49,26 @@ func (p *ClaudeProvider) ListConversations(opts provider.HistoryOptions) ([]prov
 }
 
 // EnvExtraProjects names further Claude projects directories, separated like
-// PATH, read alongside ~/.claude/projects. It is for a machine where several
-// Claude config dirs (CLAUDE_CONFIG_DIR profiles) hold the transcripts of one
-// set of agents, so that every transcript is listed by one process and T3's
-// coverage check sees all of them.
+// PATH, read alongside those of ~/.claude and its ~/.claude_<profile>
+// siblings, which are found without it. It is for config dirs kept elsewhere,
+// so that every transcript is listed by one process and T3's coverage check
+// sees all of them.
 const EnvExtraProjects = "AI_CLAUDE_EXTRA_PROJECTS"
 
-// projectsDirs is ~/.claude/projects followed by the EnvExtraProjects entries.
+// desktopSessionsDir is where Claude Desktop keeps its session index.
+func desktopSessionsDir(home string) string {
+	return filepath.Join(provider.AppConfigDir(home), "Claude", "claude-code-sessions")
+}
+
+// projectsDirs is the projects directory of every Claude home, followed by the
+// EnvExtraProjects entries that are not among them.
 func projectsDirs(home string) []string {
-	dirs := []string{filepath.Join(home, ".claude/projects")}
+	var dirs []string
+	for _, claudeHome := range provider.AgentHomes(home, ".claude") {
+		dirs = append(dirs, filepath.Join(claudeHome, "projects"))
+	}
 	for _, dir := range filepath.SplitList(os.Getenv(EnvExtraProjects)) {
-		if dir = strings.TrimSpace(dir); dir != "" {
+		if dir = strings.TrimSpace(dir); dir != "" && !slices.Contains(dirs, filepath.Clean(dir)) {
 			dirs = append(dirs, filepath.Clean(dir))
 		}
 	}
@@ -87,7 +97,12 @@ func scanTranscriptDir(projectsDir string, cache *summaryCache, convos map[strin
 		dirName := filepath.Base(filepath.Dir(path))
 		wsDir := unescapeWorkspacePath(dirName)
 
-		convos[sessionID] = cache.summary(path, sessionID, wsDir, fi)
+		summary := cache.summary(path, sessionID, wsDir, fi)
+		// A session copied between homes is listed once, from the copy that
+		// was written last: point ids are per session.
+		if other, ok := convos[sessionID]; !ok || !summary.UpdatedAt.Before(other.UpdatedAt) {
+			convos[sessionID] = summary
+		}
 		return nil
 	})
 }
@@ -362,10 +377,10 @@ func (p *ClaudeProvider) TranscriptRoots() []string {
 		return nil
 	}
 	return provider.ExistingDirs(append(projectsDirs(home),
-		filepath.Join(home, ".config/Claude/claude-code-sessions"))...)
+		desktopSessionsDir(home))...)
 }
 
-// findTranscript locates a session's JSONL under ~/.claude/projects. It is the
+// findTranscript locates a session's JSONL under the projects directories. It is the
 // fallback for a summary whose TranscriptPath was not set.
 func findTranscript(sessionID string) string {
 	home, err := os.UserHomeDir()

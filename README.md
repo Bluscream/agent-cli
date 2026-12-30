@@ -262,11 +262,17 @@ ai ingest status               # destination health and local offset state
 | `AI_INGEST_COLLECTION` | Collection name (default `ai_history`). |
 | `AI_INGEST_QDRANT_API_KEY` | Sent as the `api-key` header when set. |
 | `AI_INGEST_HOSTNAME` | Recorded on each point; defaults to the system hostname. |
-| `AI_INGEST_OFFSETS` | Offset store path (default `~/.cache/agent-cli/ingest-offsets.json`). |
+| `AI_INGEST_OFFSETS` | Offset store path (default `~/.cache/agent-cli/ingest-offsets.json`, on Windows `%LOCALAPPDATA%\agent-cli\ingest-offsets.json`). |
 
 On a systemd machine these belong in `~/.config/environment.d/`, and
 `scripts/systemd/ai-ingest.service` runs `ai ingest --watch` as a user service
 (install instructions are in the unit file).
+
+One process covers every login on the machine: besides `~/.claude` and
+`~/.codex`, their siblings named `~/.claude_<profile>` and `~/.codex_<profile>`
+are read, a conversation present in several of them once. Run a single watcher
+per machine. `AI_CLAUDE_EXTRA_PROJECTS` (a `PATH`-style list) adds Claude
+projects directories kept anywhere else.
 
 T3 Code threads are read from `~/.t3/userdata/statev2.sqlite` (read-only) as
 provider `t3`, one conversation per thread: its messages, the model's
@@ -377,6 +383,7 @@ executables run on the host so a containerized Go launcher cannot silently skip
 SQLite integration tests. Skipped tests fail the build.
 
 Requires Bash, Go, Git, Python 3, SQLite 3, `timeout`, and `install`. The default
+`bin/ai-arm64` (Linux arm64, static) is cross-compiled too.
 `ai.exe` (Windows amd64) is cross-compiled and vetted by the same gate. On
 Windows it reads each provider's data under `%USERPROFILE%`, i.e. the Windows
 installs; process status (`ai status`) relies on Linux `/proc` and reports

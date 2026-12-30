@@ -2,8 +2,13 @@ package provider
 
 import (
 	"path/filepath"
+	"regexp"
 	"strings"
 )
+
+// uriDrive matches the Windows drive that starts a file URI's path, whose colon
+// VS Code based editors escape: /c:/… or /c%3A/….
+var uriDrive = regexp.MustCompile(`^/([A-Za-z])(?::|%3[Aa])(/|$)`)
 
 // Workspace is a conversation's project directory.
 //
@@ -27,7 +32,9 @@ func ParseWorkspace(raw string) Workspace {
 	if trimmed == "" {
 		return Workspace{}
 	}
-	trimmed = strings.TrimPrefix(trimmed, "file://")
+	if path, isURI := strings.CutPrefix(trimmed, "file://"); isURI {
+		trimmed = uriDrive.ReplaceAllString(path, "$1:$2")
+	}
 	cleaned := filepath.Clean(trimmed)
 	// filepath.Clean turns an empty or relative-only value into ".", which is
 	// not a workspace; treating it as one would match every conversation.

@@ -17,7 +17,7 @@ import (
 
 func (p *AntigravityProvider) ListConversations(opts provider.HistoryOptions) ([]provider.ConversationSummary, error) {
 	home, _ := os.UserHomeDir()
-	dbPath := filepath.Join(home, ".config/Antigravity IDE/User/globalStorage/state.vscdb")
+	dbPath := filepath.Join(provider.AppConfigDir(home), "Antigravity IDE", "User", "globalStorage", "state.vscdb")
 	brainDir := filepath.Join(home, ".gemini/antigravity-ide/brain")
 	convDir := filepath.Join(home, ".gemini/antigravity-ide/conversations")
 

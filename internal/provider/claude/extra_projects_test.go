@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"sort"
 	"testing"
+	"time"
 
 	"agentcli.local/ai/internal/provider"
 )
@@ -84,5 +85,35 @@ func TestExtraProjectsUnsetIsHomeOnly(t *testing.T) {
 	dirs := projectsDirs(home)
 	if len(dirs) != 1 || dirs[0] != filepath.Join(home, ".claude/projects") {
 		t.Fatalf("projectsDirs = %v", dirs)
+	}
+}
+
+func TestSiblingHomesAreReadAndTheNewestCopyWins(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
+	cpaProjects := filepath.Join(home, ".claude_cpa/projects")
+	// Naming a discovered directory again must not list it twice.
+	t.Setenv(EnvExtraProjects, cpaProjects)
+
+	current := writeExtraTranscript(t, filepath.Join(home, ".claude/projects/-tmp"), "shared")
+	stale := writeExtraTranscript(t, filepath.Join(cpaProjects, "-tmp"), "shared")
+	writeExtraTranscript(t, filepath.Join(cpaProjects, "-tmp"), "only-cpa")
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(stale, old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	if dirs := projectsDirs(home); len(dirs) != 2 || dirs[1] != cpaProjects {
+		t.Fatalf("projectsDirs = %v", dirs)
+	}
+	summaries, err := New().ListConversations(provider.HistoryOptions{})
+	if err != nil || len(summaries) != 2 {
+		t.Fatalf("summaries = %+v, %v", summaries, err)
+	}
+	for _, s := range summaries {
+		if s.ID == "shared" && s.TranscriptPath != current {
+			t.Fatalf("shared listed from %s, want %s", s.TranscriptPath, current)
+		}
 	}
 }

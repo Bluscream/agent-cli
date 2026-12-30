@@ -4,8 +4,11 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -16,12 +19,54 @@ import (
 )
 
 func (p *CodexProvider) ListConversations(opts provider.HistoryOptions) ([]provider.ConversationSummary, error) {
-	home, _ := os.UserHomeDir()
-	dbPath := filepath.Join(home, ".codex/state_5.sqlite")
-	if _, err := os.Stat(dbPath); err != nil {
-		return nil, nil
+	byID := map[string]provider.ConversationSummary{}
+	for _, dbPath := range stateDBs() {
+		rows, err := p.listThreads(dbPath, opts)
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			// A thread copied between homes is one conversation; the copy that
+			// moved last is the current one.
+			if other, ok := byID[row.ID]; !ok || row.UpdatedAt.After(other.UpdatedAt) {
+				byID[row.ID] = row
+			}
+		}
 	}
 
+	results := slices.Collect(maps.Values(byID))
+	sort.Slice(results, func(i, j int) bool {
+		if !results[i].UpdatedAt.Equal(results[j].UpdatedAt) {
+			return results[i].UpdatedAt.After(results[j].UpdatedAt)
+		}
+		return results[i].ID < results[j].ID
+	})
+	if opts.Last && len(results) > 0 {
+		results = results[:1]
+	} else if opts.Limit > 0 && len(results) > opts.Limit {
+		results = results[:opts.Limit]
+	}
+	return results, nil
+}
+
+// stateDBs returns the state database of every Codex home that has one.
+func stateDBs() []string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil
+	}
+	var paths []string
+	for _, codexHome := range provider.AgentHomes(home, ".codex") {
+		path := filepath.Join(codexHome, "state_5.sqlite")
+		if _, err := os.Stat(path); err == nil {
+			paths = append(paths, path)
+		}
+	}
+	return paths
+}
+
+// listThreads reads the matching threads of one state database.
+func (p *CodexProvider) listThreads(dbPath string, opts provider.HistoryOptions) ([]provider.ConversationSummary, error) {
 	// Query threads from state_5.sqlite
 	// columns: id, title, created_at, updated_at, cwd, model, rollout_path
 	query := "SELECT id, title, created_at, updated_at, cwd, model, rollout_path FROM threads ORDER BY updated_at DESC;"
@@ -78,12 +123,6 @@ func (p *CodexProvider) ListConversations(opts provider.HistoryOptions) ([]provi
 		})
 	}
 
-	if opts.Last && len(results) > 0 {
-		results = results[:1]
-	} else if opts.Limit > 0 && len(results) > opts.Limit {
-		results = results[:opts.Limit]
-	}
-
 	return results, nil
 }
 
@@ -92,9 +131,6 @@ func (p *CodexProvider) GetConversation(id string) (*provider.ConversationDetail
 	if err != nil {
 		return nil, err
 	}
-
-	home, _ := os.UserHomeDir()
-	dbPath := filepath.Join(home, ".codex/state_5.sqlite")
 
 	// ListConversations already read rollout_path from this same table, so the
 	// path is in hand; re-querying it discarded the error and turned a failed
@@ -110,9 +146,13 @@ func (p *CodexProvider) GetConversation(id string) (*provider.ConversationDetail
 		initPrompt = matched.Title
 	}
 
-	artifacts, err := threadArtifacts(dbPath, matched.ID)
-	if err != nil {
-		return nil, err
+	var artifacts []provider.ArtifactInfo
+	for _, dbPath := range stateDBs() {
+		found, err := threadArtifacts(dbPath, matched.ID)
+		if err != nil {
+			return nil, err
+		}
+		artifacts = append(artifacts, found...)
 	}
 	matched.ArtifactsCount = len(artifacts)
 
@@ -336,5 +376,9 @@ func (p *CodexProvider) TranscriptRoots() []string {
 	if err != nil {
 		return nil
 	}
-	return provider.ExistingDirs(filepath.Join(home, ".codex/sessions"))
+	var dirs []string
+	for _, codexHome := range provider.AgentHomes(home, ".codex") {
+		dirs = append(dirs, filepath.Join(codexHome, "sessions"))
+	}
+	return provider.ExistingDirs(dirs...)
 }

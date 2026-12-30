@@ -66,8 +66,8 @@ func scanUserIdentity(seen map[string]struct{}) {
 	if err != nil {
 		return
 	}
-	if u.Username != "" && len(u.Username) >= 3 && u.Username != "root" {
-		seen[u.Username] = struct{}{}
+	if name := loginName(u.Username); len(name) >= 3 && name != "root" {
+		seen[name] = struct{}{}
 	}
 	if u.Name != "" && len(u.Name) >= 3 {
 		for _, part := range strings.Fields(u.Name) {
@@ -76,6 +76,12 @@ func scanUserIdentity(seen map[string]struct{}) {
 			}
 		}
 	}
+}
+
+// loginName drops the domain or computer name Windows puts before an account
+// ("PC\\name"): only the bare name occurs in paths and text.
+func loginName(username string) string {
+	return username[strings.LastIndexByte(username, '\\')+1:]
 }
 
 func scanConfigFileWords(seen map[string]struct{}) {

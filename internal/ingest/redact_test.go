@@ -64,3 +64,11 @@ func TestRedactorDiscoveredSecrets(t *testing.T) {
 		t.Errorf("failed to redact discovered secret: %q", got)
 	}
 }
+
+func TestLoginNameDropsWindowsDomain(t *testing.T) {
+	for input, want := range map[string]string{`DESKTOP-1\someone`: "someone", "someone": "someone", "": ""} {
+		if got := loginName(input); got != want {
+			t.Errorf("loginName(%q) = %q, want %q", input, got, want)
+		}
+	}
+}
