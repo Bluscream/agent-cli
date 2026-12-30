@@ -159,7 +159,7 @@ func scanProcessEnvironment(seen map[string]struct{}, ignored map[string]struct{
 	}
 
 	sensitiveKeyIndicators := []string{
-		"KEY", "SECRET", "TOKEN", "PASSWORD", "PASSWD", "AUTH", "CREDENTIAL", "APIKEY",
+		"KEY", "SECRET", "TOKEN", "PASSWORD", "PASSWD", "AUTH", "CREDENTIAL", "APIKEY", "_PW", "COOKIE",
 	}
 	for _, env := range os.Environ() {
 		k, v, ok := strings.Cut(env, "=")

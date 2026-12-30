@@ -72,3 +72,19 @@ func TestLoginNameDropsWindowsDomain(t *testing.T) {
 		}
 	}
 }
+
+func TestProcessEnvironmentSecretsAreFoundByName(t *testing.T) {
+	t.Setenv("MADEUP_PW", "made-up-pw-value")
+	t.Setenv("MADEUP_COOKIES_", "made-up-cookie-value")
+	t.Setenv("MADEUP_TOKEN", "made-up-token-value")
+	t.Setenv("MADEUP_COLOR", "made-up-color-value")
+	seen := map[string]struct{}{}
+	scanProcessEnvironment(seen, nil)
+	for value, want := range map[string]bool{
+		"made-up-pw-value": true, "made-up-cookie-value": true, "made-up-token-value": true, "made-up-color-value": false,
+	} {
+		if _, got := seen[value]; got != want {
+			t.Errorf("%s collected = %v, want %v", value, got, want)
+		}
+	}
+}
