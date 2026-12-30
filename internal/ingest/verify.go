@@ -45,8 +45,8 @@ const (
 	// Turns do not disappear from a transcript, so this normally means the
 	// transcript was truncated or rewritten under a reused id.
 	CheckStale CheckStatus = "stale"
-	// CheckEmpty means the conversation has no publishable turns, so storing
-	// nothing is correct.
+	// CheckEmpty means the conversation has no publishable turns, or none
+	// beyond another machine's copy of it, so storing nothing is correct.
 	CheckEmpty CheckStatus = "empty"
 	// CheckError means the conversation could not be checked.
 	CheckError CheckStatus = "error"
@@ -199,8 +199,7 @@ func verifyOne(
 	summary := item.summary
 	check := ConversationCheck{Provider: summary.Provider, ID: summary.ID, Title: summary.Title}
 
-	filter := buildFilter(QueryOptions{Provider: summary.Provider, SessionID: summary.ID})
-	stored, err := client.Count(ctx, cfg.Collection, filter)
+	stored, err := client.Count(ctx, cfg.Collection, ownPoints(cfg, summary))
 	if err != nil {
 		check.Status = CheckError
 		check.Error = fmt.Sprintf("counting stored points: %v", err)
@@ -215,7 +214,13 @@ func verifyOne(
 		return check
 	}
 
-	points := turnsToPoints(cfg, summary, turns)
+	newest, err := newestElsewhere(ctx, client, cfg, summary, how.threadID)
+	if err != nil {
+		check.Status = CheckError
+		check.Error = err.Error()
+		return check
+	}
+	points := after(turnsToPoints(cfg, summary, turns), newest, cfg.Hostname)
 	check.Expected = len(points)
 
 	switch {
@@ -260,7 +265,7 @@ func missingContent(
 	summary provider.ConversationSummary,
 	expected []Point,
 ) (int, error) {
-	filter := buildFilter(QueryOptions{Provider: summary.Provider, SessionID: summary.ID})
+	filter := ownPoints(cfg, summary)
 
 	storedByID := make(map[string]Payload, len(expected))
 	var offset any

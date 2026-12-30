@@ -51,8 +51,11 @@ type ConversationResult struct {
 	Points   int    `json:"points"`
 	// Unchanged is how many of Points were already stored as they are and so
 	// were not sent again. Only a watch, which remembers its own writes, has any.
-	Unchanged int    `json:"unchanged_points,omitempty"`
-	Skipped   bool   `json:"skipped"`
+	Unchanged int  `json:"unchanged_points,omitempty"`
+	Skipped   bool `json:"skipped"`
+	// Elsewhere is set when another machine published a copy of this
+	// conversation; Points then counts only what came after that copy.
+	Elsewhere bool   `json:"elsewhere,omitempty"`
 	Error     string `json:"error,omitempty"`
 	// Removed is how many stored points were deleted (in a dry run: would be)
 	// before publishing, because agent sessions of this host conversation are
@@ -122,6 +125,8 @@ func Run(ctx context.Context, cfg *Config, opts Options) (*Result, error) {
 		client: client, cfg: cfg, opts: opts, links: links,
 		store:      loadOffsets(cfg.OffsetsFile),
 		wouldStore: map[string]bool{},
+		// Only a dry run can meet a collection that does not exist yet.
+		shared: !opts.DryRun || result.PointsBefore > 0,
 	}
 	if !opts.NoRedact {
 		run.redactor = NewRedactor()
@@ -181,6 +186,8 @@ type pass struct {
 	opts     Options
 	redactor *Redactor
 	links    *sessionLinks
+	// shared is set when the collection can hold another machine's points.
+	shared bool
 	// wouldStore holds what a dry run would have published, so that the rest
 	// of the dry run plans as the real pass will.
 	wouldStore map[string]bool
@@ -216,6 +223,15 @@ func (r *pass) ingestOne(ctx context.Context, item workItem) ConversationResult 
 	}
 	points := turnsToPoints(r.cfg, summary, turns, r.redactor)
 	how.tag(points, r.redactor)
+	if r.shared {
+		newest, err := newestElsewhere(ctx, r.client, r.cfg, summary, how.threadID)
+		if err != nil {
+			out.Error = err.Error()
+			return out
+		}
+		points = after(points, newest, r.cfg.Hostname)
+		out.Elsewhere = !newest.IsZero()
+	}
 	out.Points = len(points)
 
 	// Coverage moved since this conversation was last published: what is
@@ -231,6 +247,7 @@ func (r *pass) ingestOne(ctx context.Context, item workItem) ConversationResult 
 	}
 	if r.opts.DryRun {
 		r.wouldStore[key] = len(points) > 0
+		out.Skipped = out.Elsewhere && len(points) == 0 && out.Removed == 0
 		return out
 	}
 	if len(points) == 0 {
@@ -238,7 +255,7 @@ func (r *pass) ingestOne(ctx context.Context, item workItem) ConversationResult 
 		r.store.record(key, r.cfg.Collection, state, 0)
 		// A thread wholly published from its agents' transcripts has nothing
 		// of its own to report on every pass.
-		out.Skipped = len(how.covered) > 0 && out.Removed == 0
+		out.Skipped = (len(how.covered) > 0 || out.Elsewhere) && out.Removed == 0
 		return out
 	}
 

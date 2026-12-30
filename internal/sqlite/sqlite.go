@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -43,6 +44,7 @@ func Binary() string {
 		}
 		home, _ := os.UserHomeDir()
 		for _, c := range []string{
+			besideExecutable(),
 			"/var/home/linuxbrew/.linuxbrew/bin/sqlite3",
 			filepath.Join(home, ".local/bin/sqlite3"),
 			filepath.Join(home, ".gemini/antigravity-ide/bin/sqlite3"),
@@ -59,6 +61,20 @@ func Binary() string {
 		binaryPath = "sqlite3"
 	})
 	return binaryPath
+}
+
+// besideExecutable is where a copy shipped with this program lies: Windows has
+// no sqlite3 of its own and no usual place for one.
+func besideExecutable() string {
+	name := "sqlite3"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return name
+	}
+	return filepath.Join(filepath.Dir(self), name)
 }
 
 // Literal renders a Go string as a SQL expression. Exported because a few

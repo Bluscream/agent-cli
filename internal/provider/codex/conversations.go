@@ -67,6 +67,12 @@ func stateDBs() []string {
 
 // listThreads reads the matching threads of one state database.
 func (p *CodexProvider) listThreads(dbPath string, opts provider.HistoryOptions) ([]provider.ConversationSummary, error) {
+	// A Codex home that never held a conversation can have a state database
+	// without the threads table; it must not hide the other homes.
+	if found, err := hasTable(dbPath, "threads"); err != nil || !found {
+		return nil, err
+	}
+
 	// Query threads from state_5.sqlite
 	// columns: id, title, created_at, updated_at, cwd, model, rollout_path
 	query := "SELECT id, title, created_at, updated_at, cwd, model, rollout_path FROM threads ORDER BY updated_at DESC;"
@@ -176,6 +182,11 @@ func (p *CodexProvider) ReadTurns(summary provider.ConversationSummary) ([]provi
 	return turns, nil
 }
 
+func hasTable(dbPath, name string) (bool, error) {
+	tables, err := sqlite.Scalar(dbPath, `SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?;`, name)
+	return len(tables) > 0, err
+}
+
 // threadArtifacts reads a thread's artifact rows as typed values rather than
 // splitting a separator-delimited dump, which is the parsing internal/sqlite
 // exists to replace.
@@ -184,11 +195,11 @@ func (p *CodexProvider) ReadTurns(summary provider.ConversationSummary) ([]provi
 // That is "no artifacts", not a failure: treating it as one made every
 // conversation unreadable, and so un-ingestable, on such a release.
 func threadArtifacts(dbPath, threadID string) ([]provider.ArtifactInfo, error) {
-	tables, err := sqlite.Scalar(dbPath, `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'thread_artifacts';`)
+	found, err := hasTable(dbPath, "thread_artifacts")
 	if err != nil {
 		return nil, fmt.Errorf("read artifacts for thread %s: %w", threadID, err)
 	}
-	if len(tables) == 0 {
+	if !found {
 		return nil, nil
 	}
 

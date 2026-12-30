@@ -174,7 +174,7 @@ Live result (this machine's points; no other host had published yet):
 Shared collection (a second machine now publishes into `ai_history`):
 
 - `ai ingest --cleanup` and `ai ingest verify` enumerated every session in the collection and called those with no local conversation orphans — which is every session another machine published. Orphan search, cleanup deletes and the thread replacement above are now restricted to points carrying this machine's hostname. `TestCleanupLeavesAnotherMachinesSessionsAlone`.
-- Still shared: point ids do not include the hostname, so two machines holding the same session file would overwrite each other's points for it.
+- Still shared: point ids do not include the hostname, so two machines holding the same session file would overwrite each other's points for it. (Fixed 2026-12-30, see below.)
 
 ## Several Claude config dirs on one machine (2026-11-30, NAS)
 
@@ -192,6 +192,8 @@ The Pi and the Windows PC keep their T3 agents' transcripts in `~/.claude_cpa` a
 - `provider.AgentHomes` finds `~/.claude_<profile>` and `~/.codex_<profile>` beside the default homes. Claude and Codex listing, watch roots and Codex artifacts use all of them; a directory reached under two names is read once. A conversation held by two homes is listed once, from the copy updated last (before, the later directory won). `TestAgentHomesFindsEveryProfileOnce`, `TestEveryCodexHomeIsRead`, `TestSiblingHomesAreReadAndTheNewestCopyWins`.
 - Purging is unchanged and stays confined to `~/.claude/projects` and `~/.codex`: for a conversation of another home it removes nothing and warns.
 - Windows: Claude Desktop's and Antigravity's data are read from `%APPDATA%`; the redactor drops the computer name from the account name, which otherwise never matched; `sqlite3.exe`'s line endings are normalised; a drive in a `file://` workspace is stored as a path.
+- Transcripts copied between machines: the PC's Windows T3 database was merged with Bazzite's, so 120 of its 523 threads and 35 Claude sessions were already stored under the other hostname and would have been taken over. `newestElsewhere` and `after` (`internal/ingest/shared.go`) leave them alone and add only later turns, with the hostname in their point ids; `verify` counts this machine's points and expects the same. `TestCopiedTranscriptStaysWithTheMachineThatPublishedIt`, `TestContinuedCopyAddsOnlyItsLaterTurns`. Not handled: a copy going back and forth between two machines that both continue it.
+- A Codex home whose state database has no `threads` table lists nothing instead of failing the provider. `sqlite3` is also looked for beside the executable.
 - `scripts/build.sh` also builds `bin/ai-arm64`.
 
 ## Remaining work, in order

@@ -296,7 +296,10 @@ replaced; `ai ingest --dry-run` lists them as `would remove` first. The same
 rule covers Codex and Antigravity sessions wherever their ids match.
 
 Several machines can publish into one collection: every removal (`--cleanup`
-included) is restricted to points carrying this machine's hostname.
+included) is restricted to points carrying this machine's hostname. A
+conversation copied from another machine that already published it stays that
+machine's; only turns later than its last one are added here. So keep
+`AI_INGEST_HOSTNAME` as it is once a machine has published.
 
 **Points are payload-only — no embeddings are computed and no vectors are
 stored.** Search the result with Qdrant's payload filters (`content` and
@@ -387,7 +390,7 @@ Requires Bash, Go, Git, Python 3, SQLite 3, `timeout`, and `install`. The defaul
 `ai.exe` (Windows amd64) is cross-compiled and vetted by the same gate. On
 Windows it reads each provider's data under `%USERPROFILE%`, i.e. the Windows
 installs; process status (`ai status`) relies on Linux `/proc` and reports
-nothing there, and the Codex and T3 providers need `sqlite3.exe` on PATH.
+nothing there, and the Codex and T3 providers need `sqlite3.exe` on PATH or beside `ai.exe`.
 
 Go toolchain is pinned to `go1.26.11`; first use may download it and analysis tools.
 Use `BINDIR` to choose the install directory and `VERSION` to override the Git

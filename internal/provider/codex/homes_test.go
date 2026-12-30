@@ -31,6 +31,13 @@ func TestEveryCodexHomeIsRead(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	cpa, alt := filepath.Join(home, ".codex_cpa"), filepath.Join(home, ".codex_alt")
+	// The default home exists but never held a conversation.
+	if err := os.Mkdir(filepath.Join(home, ".codex"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("sqlite3", filepath.Join(home, ".codex/state_5.sqlite"), "CREATE TABLE other(x);").CombinedOutput(); err != nil {
+		t.Fatalf("fixture: %v %s", err, out)
+	}
 	writeCodexHome(t, cpa, "INSERT INTO threads VALUES('only-cpa','a',1,30,'','m',''),('both','stale',1,10,'','m','');"+
 		"INSERT INTO thread_artifacts VALUES('only-cpa','file','plan.md','xy',5);")
 	writeCodexHome(t, alt, "INSERT INTO threads VALUES('both','current',1,20,'','m','');")
