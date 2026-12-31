@@ -197,6 +197,19 @@ The Pi and the Windows PC keep their T3 agents' transcripts in `~/.claude_cpa` a
 - Codex sessions no longer replace T3's copy of a thread (`partialReaders`): the Codex reader skips tool calls, and on the NAS the replacement would have dropped 30 stored commands and 53 messages found nowhere else. Reading Codex tool calls is the remaining work; then the entry goes. `TestCodexSessionDoesNotReplaceTheThread`.
 - `scripts/build.sh` also builds `bin/ai-arm64`.
 
+## Independent audit of the shared-collection work (2026-12-31)
+
+Audited range `b3d44b9..81d5805`. `newestElsewhere` and `after`, described above, are gone. Tests are in `internal/ingest/loss_test.go` and `redact_test.go` unless named.
+
+- Copies are compared turn by turn (`foreignTurns`, `onlyHere`), not cut at the other machine's last turn, which dropped turns that existed only here and, after a coverage change, deleted points without putting them back. The same session matches by time, role and tool, or by step and text. T3's record and an agent's transcript of one thread match by text for messages and within seconds for tools; an unmatched reply within a minute of the other recording counts as a T3 progress note. `TestDivergentContinuationsAreBothPublished`, `TestCoverageChangeKeepsTurnsOnlyThisMachineHas`, `TestAgentTranscriptOfAThreadStoredElsewhereAddsNothing`, `TestFailedCopyLookupPublishesNothing`.
+- Only an id another machine already uses is replaced by one with the hostname; own points keep theirs when a copy appears elsewhere.
+- Dry runs as a pretended second machine with a copy of all NAS chats: 536 of 536 Claude sessions add nothing. Of T3 threads that are stored as transcripts, a tenth of the turns is added, mostly messages of the user that only T3 has.
+- A transcript that cannot be read fails the conversation instead of being recorded as empty, and lines have no length limit. `TestUnreadableTranscriptIsTriedAgain`, `TestRolloutWithAHugeLineIsReadToTheEnd`.
+- Redaction: tool arguments are redacted as decoded strings, secrets also match in their JSON-escaped forms, values of secret variables that look like a path or address are judged by what they are, and titles in the log are redacted. No words means no publishing. `verify --deep` compares with redacted text.
+- Offsets are saved every 25 conversations and when a pass is stopped. Existing payload indexes are not created again by every pass.
+- `sqlite3` opens no console window on Windows; linked `projects` directories are read and watched. Both are untested on Windows itself.
+- Not covered: a token pattern directly after an escaped line break in a tool's output (not in its arguments).
+
 ## Remaining work, in order
 
 ### Data mutations and recovery

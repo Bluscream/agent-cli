@@ -115,7 +115,10 @@ func (p *AntigravityProvider) GetConversation(id string) (*provider.Conversation
 	brainPath := filepath.Join(home, ".gemini/antigravity-ide/brain", matched.ID)
 	trPath := filepath.Join(brainPath, ".system_generated", "logs", "transcript.jsonl")
 
-	turns := readTurns(trPath, 0) // read all turns
+	turns, err := readTurns(trPath, 0) // read all turns
+	if err != nil {
+		return nil, err
+	}
 	initPrompt, lastResp := provider.Endpoints(turns)
 	if initPrompt == "" {
 		initPrompt = matched.Title
@@ -139,7 +142,7 @@ func (p *AntigravityProvider) GetConversation(id string) (*provider.Conversation
 func (p *AntigravityProvider) ReadTurns(summary provider.ConversationSummary) ([]provider.TurnInfo, error) {
 	home, _ := os.UserHomeDir()
 	trPath := filepath.Join(home, ".gemini/antigravity-ide/brain", summary.ID, ".system_generated", "logs", "transcript.jsonl")
-	return readTurns(trPath, 0), nil
+	return readTurns(trPath, 0)
 }
 
 func (p *AntigravityProvider) AuditConversation(id string) (*provider.AuditDossier, error) {

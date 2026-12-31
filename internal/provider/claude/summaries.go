@@ -95,7 +95,11 @@ func (c *summaryCache) summary(path, sessionID, wsDir string, fi os.FileInfo) *p
 		return &summary
 	}
 
-	summary := parseClaudeTranscript(path, sessionID, wsDir, fi)
+	summary, err := parseClaudeTranscript(path, sessionID, wsDir, fi)
+	if err != nil {
+		// Locked for a moment, perhaps: remembering this would keep the title lost.
+		return summary
+	}
 	c.mu.Lock()
 	c.entries[path] = cachedSummary{ModTime: fi.ModTime(), Size: fi.Size(), Summary: *summary}
 	c.dirty = true

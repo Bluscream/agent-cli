@@ -1,9 +1,9 @@
 package antigravity
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 	"time"
@@ -23,17 +23,19 @@ func transcriptContent(raw json.RawMessage) string {
 	return string(raw)
 }
 
-func readTurns(trPath string, limit int) []provider.TurnInfo {
+// readTurns returns a transcript's turns; a conversation without one has none.
+func readTurns(trPath string, limit int) ([]provider.TurnInfo, error) {
 	var turns []provider.TurnInfo
 	f, err := os.Open(trPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return turns, nil
+	}
 	if err != nil {
-		return turns
+		return nil, err
 	}
 	defer f.Close()
 
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 1024*1024), 10*1024*1024)
-	for scanner.Scan() {
+	err = provider.EachLine(f, func(line []byte) {
 		var d struct {
 			StepIndex int             `json:"step_index"`
 			Source    string          `json:"source"`
@@ -46,8 +48,8 @@ func readTurns(trPath string, limit int) []provider.TurnInfo {
 				Args json.RawMessage `json:"args"`
 			} `json:"tool_calls"`
 		}
-		if json.Unmarshal(scanner.Bytes(), &d) != nil {
-			continue
+		if json.Unmarshal(line, &d) != nil {
+			return
 		}
 
 		turn := provider.TurnInfo{
@@ -91,9 +93,12 @@ func readTurns(trPath string, limit int) []provider.TurnInfo {
 				ToolArguments: args,
 			})
 		}
+	})
+	if err != nil {
+		return nil, err
 	}
 	if limit > 0 && len(turns) > limit {
 		turns = turns[len(turns)-limit:]
 	}
-	return turns
+	return turns, nil
 }

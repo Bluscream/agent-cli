@@ -22,7 +22,10 @@ func TestReadTurnsPreservesToolCallsAndResults(t *testing.T) {
 	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
-	turns := readTurns(path, 0)
+	turns, err := readTurns(path, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(turns) != 8 {
 		t.Fatalf("expected 8 visible turns, got %#v", turns)
 	}
@@ -44,7 +47,10 @@ func TestReadTurnsPreservesToolCallsAndResults(t *testing.T) {
 	if turns[4].Role != "system" || turns[5].Content != "Done" || turns[6].ToolCall != "no_args" || len(turns[6].ToolArguments) != 0 || turns[7].Content != "null" {
 		t.Fatalf("narrative/null handling: %#v", turns[4:])
 	}
-	limited := readTurns(path, 2)
+	limited, err := readTurns(path, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(limited) != 2 || limited[0].ToolCall != "no_args" || limited[1].Content != "null" {
 		t.Fatalf("incorrect tail: %#v", limited)
 	}
@@ -56,7 +62,10 @@ func TestReadTurnsRetainsLongStructuredContent(t *testing.T) {
 	if err := os.WriteFile(path, []byte(payload), 0600); err != nil {
 		t.Fatal(err)
 	}
-	turns := readTurns(path, 0)
+	turns, err := readTurns(path, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(turns) != 1 || len(turns[0].Content) < 70000 || !strings.Contains(turns[0].Content, "9007199254740993") {
 		t.Fatal("structured content truncated or rounded")
 	}

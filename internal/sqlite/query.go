@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"agentcli.local/ai/internal/proc"
 )
 
 // Query runs a read-only statement and decodes its rows into dest, which must
@@ -53,6 +55,7 @@ func Each[T any](path, stmt string, fn func(T) error, args ...string) error {
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, Binary(), "-readonly", "-json", "-bail", path)
+	proc.Hide(cmd)
 	cmd.Stdin = strings.NewReader(bound)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr

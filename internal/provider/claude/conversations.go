@@ -88,7 +88,7 @@ func scanTranscripts(projectsDirs []string, convos map[string]*provider.Conversa
 }
 
 func scanTranscriptDir(projectsDir string, cache *summaryCache, convos map[string]*provider.ConversationSummary) {
-	_ = filepath.Walk(projectsDir, func(path string, fi os.FileInfo, err error) error {
+	_ = filepath.Walk(provider.TreeRoot(projectsDir), func(path string, fi os.FileInfo, err error) error {
 		if err != nil || fi.IsDir() || !strings.HasSuffix(path, ".jsonl") {
 			return nil
 		}
@@ -111,7 +111,7 @@ func scanTranscriptDir(projectsDir string, cache *summaryCache, convos map[strin
 // a title and model for a transcript already listed, or a conversation of its
 // own for a session that has no transcript.
 func mergeSessionIndex(sessionsDir string, convos map[string]*provider.ConversationSummary) {
-	_ = filepath.Walk(sessionsDir, func(path string, fi os.FileInfo, err error) error {
+	_ = filepath.Walk(provider.TreeRoot(sessionsDir), func(path string, fi os.FileInfo, err error) error {
 		if err != nil || fi.IsDir() || !strings.HasSuffix(path, ".json") {
 			return nil
 		}
@@ -198,7 +198,10 @@ func (p *ClaudeProvider) GetConversation(id string) (*provider.ConversationDetai
 		trPath = findTranscript(matched.ID)
 	}
 
-	turns, msgCount := readClaudeTurns(trPath, 0)
+	turns, msgCount, err := readClaudeTurns(trPath, 0)
+	if err != nil {
+		return nil, err
+	}
 	matched.MessagesCount = msgCount
 	initPrompt, lastResp := provider.Endpoints(turns)
 	if initPrompt == "" {
@@ -224,8 +227,8 @@ func (p *ClaudeProvider) ReadTurns(summary provider.ConversationSummary) ([]prov
 	if path == "" {
 		path = findTranscript(summary.ID)
 	}
-	turns, _ := readClaudeTurns(path, 0)
-	return turns, nil
+	turns, _, err := readClaudeTurns(path, 0)
+	return turns, err
 }
 
 func (p *ClaudeProvider) AuditConversation(id string) (*provider.AuditDossier, error) {
@@ -275,7 +278,9 @@ func firstText(content, text string, message any) string {
 	return ""
 }
 
-func parseClaudeTranscript(path, sessionID, wsDir string, fi os.FileInfo) *provider.ConversationSummary {
+// parseClaudeTranscript summarises a transcript. The error reports one that
+// could not be opened; the summary then holds only what the file's name says.
+func parseClaudeTranscript(path, sessionID, wsDir string, fi os.FileInfo) (*provider.ConversationSummary, error) {
 	summary := &provider.ConversationSummary{
 		Provider:       "claude",
 		ID:             sessionID,
@@ -290,7 +295,7 @@ func parseClaudeTranscript(path, sessionID, wsDir string, fi os.FileInfo) *provi
 
 	f, err := os.Open(path)
 	if err != nil {
-		return summary
+		return summary, err
 	}
 	defer f.Close()
 
@@ -354,20 +359,20 @@ func parseClaudeTranscript(path, sessionID, wsDir string, fi os.FileInfo) *provi
 		}
 
 		if summary.Title != fmt.Sprintf("Claude %.8s", sessionID) && summary.WorkspaceDir != "" && stepCount >= 10 {
-			return summary
+			return summary, nil
 		}
 		if stepCount > 40 {
-			return summary
+			return summary, nil
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return summary
+		return summary, nil
 	}
 	// Only a scan that ran to the end of the file has seen every record; the
 	// early returns above leave the count unknown rather than reporting the
 	// position the scan happened to stop at.
 	summary.MessagesCount = stepCount
-	return summary
+	return summary, nil
 }
 
 // TranscriptRoots implements provider.TranscriptRooter.
@@ -389,7 +394,7 @@ func findTranscript(sessionID string) string {
 	}
 	var found string
 	for _, dir := range projectsDirs(home) {
-		_ = filepath.Walk(dir, func(path string, _ os.FileInfo, err error) error {
+		_ = filepath.Walk(provider.TreeRoot(dir), func(path string, _ os.FileInfo, err error) error {
 			if err == nil && filepath.Base(path) == sessionID+".jsonl" {
 				found = path
 				return filepath.SkipAll

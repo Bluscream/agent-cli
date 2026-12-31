@@ -23,6 +23,8 @@ type offsetRecord struct {
 	// depends on besides the transcript itself; see offsetState.
 	Variant string `json:"variant,omitempty"`
 	Covered string `json:"covered,omitempty"`
+	// Elsewhere records that another machine holds some of the turns.
+	Elsewhere bool `json:"elsewhere,omitempty"`
 }
 
 // offsetState is everything that decides what a conversation's points are.
@@ -34,6 +36,8 @@ type offsetState struct {
 	Variant string
 	// Covered names the agent sessions left out of a host conversation.
 	Covered string
+	// Elsewhere is an outcome, not part of the comparison in upToDate.
+	Elsewhere bool
 }
 
 // offsetStore is the on-disk record of what has already been published.
@@ -86,6 +90,7 @@ func (s *offsetStore) record(key, collection string, state offsetState, points i
 		Collection: collection,
 		Variant:    state.Variant,
 		Covered:    state.Covered,
+		Elsewhere:  state.Elsewhere,
 	}
 }
 

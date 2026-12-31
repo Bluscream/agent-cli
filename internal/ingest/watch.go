@@ -77,6 +77,13 @@ func NewWatcher(cfg *Config, opts Options, debounce time.Duration) (*Watcher, er
 		return nil, fmt.Errorf("no transcript directories found to watch")
 	}
 
+	if !opts.NoRedact {
+		// Said now and once, rather than by every pass of a running service.
+		if _, err := NewRedactor(); err != nil {
+			return nil, err
+		}
+	}
+
 	notify, err := fsnotify.NewWatcher()
 	if err != nil {
 		return nil, fmt.Errorf("creating file watcher: %w", err)
@@ -120,7 +127,7 @@ func (w *Watcher) relevant(name string) (matters, tree bool) {
 // addTree watches a directory and every directory beneath it, because inotify
 // reports only the directory it was given.
 func (w *Watcher) addTree(root string) error {
-	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+	err := filepath.WalkDir(provider.TreeRoot(root), func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			// A directory that vanished mid-walk is not fatal.
 			return nil
@@ -128,7 +135,7 @@ func (w *Watcher) addTree(root string) error {
 		if !entry.IsDir() {
 			return nil
 		}
-		if addErr := w.notify.Add(path); addErr != nil {
+		if addErr := w.notify.Add(filepath.Clean(path)); addErr != nil {
 			return fmt.Errorf("watching %s: %w", path, addErr)
 		}
 		return nil

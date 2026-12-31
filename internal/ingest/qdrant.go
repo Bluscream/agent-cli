@@ -37,7 +37,9 @@ type CollectionInfo struct {
 	Status              string `json:"status"`
 	PointsCount         int64  `json:"points_count"`
 	IndexedVectorsCount int64  `json:"indexed_vectors_count"`
-	Config              struct {
+	// PayloadSchema lists the fields that have an index.
+	PayloadSchema map[string]json.RawMessage `json:"payload_schema"`
+	Config        struct {
 		Params struct {
 			// Vectors is absent or empty for a payload-only collection and an
 			// object describing dimensions for a vector one.
@@ -157,7 +159,7 @@ func (q *qdrantClient) EnsureCollection(ctx context.Context, name string) error 
 					"set %s to a different name (default %q) or delete that collection",
 				name, EnvCollection, DefaultCollection)
 		}
-		return q.ensureIndexes(ctx, name)
+		return q.ensureIndexes(ctx, name, info.PayloadSchema)
 	}
 
 	create := map[string]any{"vectors": map[string]any{}, "on_disk_payload": true}
@@ -165,15 +167,17 @@ func (q *qdrantClient) EnsureCollection(ctx context.Context, name string) error 
 		return fmt.Errorf("creating collection %q: %w", name, err)
 	}
 
-	return q.ensureIndexes(ctx, name)
+	return q.ensureIndexes(ctx, name, nil)
 }
 
-// ensureIndexes creates every payload index. Qdrant treats creating an index
-// that already exists as success, so this also repairs a collection that was
+// ensureIndexes creates every payload index not in existing, which also repairs a collection that was
 // created by an earlier run that failed partway through.
-func (q *qdrantClient) ensureIndexes(ctx context.Context, name string) error {
+func (q *qdrantClient) ensureIndexes(ctx context.Context, name string, existing map[string]json.RawMessage) error {
 	wait := url.Values{"wait": []string{"true"}}
 	for _, index := range payloadIndexes {
+		if _, ok := existing[index.Field]; ok {
+			continue
+		}
 		body := map[string]any{"field_name": index.Field, "field_schema": index.Schema}
 		if err := q.do(ctx, http.MethodPut, []string{"collections", name, "index"}, wait, body, nil); err != nil {
 			return fmt.Errorf("indexing %q on %q: %w", index.Field, name, err)

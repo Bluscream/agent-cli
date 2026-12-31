@@ -1,8 +1,8 @@
 package codex
 
 import (
-	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -144,7 +144,10 @@ func (p *CodexProvider) GetConversation(id string) (*provider.ConversationDetail
 	rolloutPath := matched.TranscriptPath
 
 	// Read turns from rollout JSONL
-	turns, msgCount := readRolloutTurns(rolloutPath, 0)
+	turns, msgCount, err := readRolloutTurns(rolloutPath, 0)
+	if err != nil {
+		return nil, err
+	}
 	matched.MessagesCount = msgCount
 
 	initPrompt, lastResp := provider.Endpoints(turns)
@@ -178,8 +181,8 @@ func (p *CodexProvider) GetConversation(id string) (*provider.ConversationDetail
 // ReadTurns implements provider.TurnReader: the rollout path came with the
 // listing, so nothing else needs to be looked up.
 func (p *CodexProvider) ReadTurns(summary provider.ConversationSummary) ([]provider.TurnInfo, error) {
-	turns, _ := readRolloutTurns(summary.TranscriptPath, 0)
-	return turns, nil
+	turns, _, err := readRolloutTurns(summary.TranscriptPath, 0)
+	return turns, err
 }
 
 func hasTable(dbPath, name string) (bool, error) {
@@ -240,64 +243,67 @@ func (p *CodexProvider) RecoverConversations(dryRun bool) (string, error) {
 	return string(data), nil
 }
 
-func readRolloutTurns(path string, limit int) ([]provider.TurnInfo, int) {
+// rolloutRecord is one line of a rollout.
+type rolloutRecord struct {
+	Timestamp string `json:"timestamp"`
+	Ordinal   int    `json:"ordinal"`
+	Type      string `json:"type"`
+	Payload   struct {
+		Type    string `json:"type"`
+		Role    string `json:"role"`
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+		Summary []struct {
+			Text string `json:"text"`
+		} `json:"summary"`
+		Error any `json:"error"`
+	} `json:"payload"`
+}
+
+// harnessErrorText describes a record's error, and is empty without one.
+func harnessErrorText(detail any) string {
+	if detail == nil {
+		return ""
+	}
+	if fields, ok := detail.(map[string]any); ok {
+		if message, ok := fields["message"].(string); ok {
+			return fmt.Sprintf("[Harness Error: %s]", message)
+		}
+	}
+	encoded, _ := json.Marshal(detail)
+	return fmt.Sprintf("[Harness Error: %s]", encoded)
+}
+
+// readRolloutTurns returns a rollout's turns and its number of records. Codex
+// deletes old rollouts but keeps their threads: a missing file has no turns.
+func readRolloutTurns(path string, limit int) ([]provider.TurnInfo, int, error) {
 	var turns []provider.TurnInfo
 	if path == "" {
-		return turns, 0
+		return turns, 0, nil
 	}
 	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return turns, 0, nil
+	}
 	if err != nil {
-		return turns, 0
+		return nil, 0, err
 	}
 	defer f.Close()
 
 	var all []provider.TurnInfo
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 1024*1024), 5*1024*1024)
-
 	step := 0
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
-		}
+	err = provider.EachLine(f, func(line []byte) {
 		step++
 
-		var obj struct {
-			Timestamp string `json:"timestamp"`
-			Ordinal   int    `json:"ordinal"`
-			Type      string `json:"type"`
-			Payload   struct {
-				Type    string `json:"type"`
-				Role    string `json:"role"`
-				Content []struct {
-					Type string `json:"type"`
-					Text string `json:"text"`
-				} `json:"content"`
-				Summary []struct {
-					Text string `json:"text"`
-				} `json:"summary"`
-				Error any `json:"error"`
-			} `json:"payload"`
-		}
-		if err := json.Unmarshal([]byte(line), &obj); err != nil {
-			continue
+		var obj rolloutRecord
+		if err := json.Unmarshal(line, &obj); err != nil {
+			return
 		}
 
-		isHarnessError := false
-		var harnessErrStr string
-		if obj.Payload.Error != nil {
-			isHarnessError = true
-			if m, ok := obj.Payload.Error.(map[string]any); ok {
-				if msg, ok := m["message"].(string); ok {
-					harnessErrStr = fmt.Sprintf("[Harness Error: %s]", msg)
-				}
-			}
-			if harnessErrStr == "" {
-				b, _ := json.Marshal(obj.Payload.Error)
-				harnessErrStr = fmt.Sprintf("[Harness Error: %s]", string(b))
-			}
-		}
+		isHarnessError := obj.Payload.Error != nil
+		harnessErrStr := harnessErrorText(obj.Payload.Error)
 
 		thinkingStr := ""
 		if obj.Payload.Type == "reasoning" {
@@ -312,7 +318,7 @@ func readRolloutTurns(path string, limit int) ([]provider.TurnInfo, int) {
 		}
 
 		if obj.Payload.Role == "" && len(obj.Payload.Content) == 0 && !isHarnessError && thinkingStr == "" {
-			continue
+			return
 		}
 
 		role := obj.Payload.Role
@@ -345,7 +351,7 @@ func readRolloutTurns(path string, limit int) ([]provider.TurnInfo, int) {
 			contentStr = harnessErrStr
 		}
 		if contentStr == "" && thinkingStr == "" {
-			continue
+			return
 		}
 
 		// If this is pure reasoning without text content, attach it to the most recent assistant turn if available
@@ -355,7 +361,7 @@ func readRolloutTurns(path string, limit int) ([]provider.TurnInfo, int) {
 			} else {
 				all[len(all)-1].Thinking = thinkingStr
 			}
-			continue
+			return
 		}
 
 		// Left as the zero time when the record carries none: reporting now()
@@ -370,6 +376,9 @@ func readRolloutTurns(path string, limit int) ([]provider.TurnInfo, int) {
 			Thinking:       thinkingStr,
 			IsHarnessError: isHarnessError,
 		})
+	})
+	if err != nil {
+		return nil, 0, err
 	}
 
 	if limit > 0 && len(all) > limit {
@@ -378,7 +387,7 @@ func readRolloutTurns(path string, limit int) ([]provider.TurnInfo, int) {
 		turns = all
 	}
 
-	return turns, step
+	return turns, step, nil
 }
 
 // TranscriptRoots implements provider.TranscriptRooter.

@@ -1,8 +1,17 @@
 package ingest
 
 import (
+	"context"
+	"encoding/json"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"agentcli.local/ai/internal/provider"
 )
 
 func TestRedactorGenericPatterns(t *testing.T) {
@@ -86,5 +95,104 @@ func TestProcessEnvironmentSecretsAreFoundByName(t *testing.T) {
 		if _, got := seen[value]; got != want {
 			t.Errorf("%s collected = %v, want %v", value, got, want)
 		}
+	}
+}
+
+func TestSecretsInsideJSONAreRedacted(t *testing.T) {
+	secret := `pa"ss\wörd<1>"`
+	r := &Redactor{secrets: withEscapedForms([]string{secret}), patterns: buildGenericRedactionPatterns()}
+	token := "ghp_" + strings.Repeat("a1", 12)
+	arguments, err := json.Marshal(map[string]string{"command": "login " + secret + "\n" + token, "note": "<kept>"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nested, err := json.Marshal(map[string]string{"output": string(arguments)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn := provider.TurnInfo{Role: "tool", ToolCall: "Bash", ToolArguments: arguments, Content: "read: " + string(nested)}
+	content := pointContent(turn, r)
+	first, _, _ := strings.Cut(content, "\n")
+	if want := `{"command":"login [REDACTED_SECRET]\n[REDACTED_TOKEN]","note":"\u003ckept\u003e"}`; first != want {
+		t.Errorf("arguments = %s, want %s", first, want)
+	}
+	if final := r.Redact(content); strings.Contains(final, "rd") && strings.Contains(final, "pa") && strings.Contains(final, `ss\`) {
+		t.Errorf("an escaped secret is left: %s", final)
+	}
+	for _, form := range []string{jsonEscapedASCII(secret), jsonEscaped(jsonEscaped(secret))} {
+		if got := r.Redact("x " + form + " y"); got != "x [REDACTED_SECRET] y" {
+			t.Errorf("Redact(%s) = %s", form, got)
+		}
+	}
+}
+
+func TestNothingIsPublishedWithoutRedactionWords(t *testing.T) {
+	for name, content := range map[string]string{
+		"missing": "-", "empty": "# only a comment\n", "utf-16": "w\x00o\x00r\x00d\x00", "not utf-8": "w\xf6rd",
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			claudeFixture(t, home, soloClaude, "question")
+			fake := newFakeQdrant(t)
+			cfg := testConfig(t, fake)
+			t.Setenv(EnvRedactWords, "")
+			if content != "-" {
+				path := filepath.Join(home, "words")
+				if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv(EnvRedactFile, path)
+			}
+			if _, err := Run(context.Background(), cfg, Options{}); err == nil {
+				t.Error("a pass ran without redaction words")
+			}
+			if _, err := NewWatcher(cfg, Options{}, time.Second); err == nil {
+				t.Error("a watch started without redaction words")
+			}
+			if len(fake.snapshot()) != 0 {
+				t.Error("points were published")
+			}
+			if _, err := Run(context.Background(), cfg, Options{NoRedact: true}); err != nil {
+				t.Errorf("--no-redact: %v", err)
+			}
+		})
+	}
+}
+
+func TestWordsFileOfAWindowsEditor(t *testing.T) {
+	words, err := parseWords([]byte("\xef\xbb\xbfalpha\r\n# note\r\nbeta word\r\nab\r\n"))
+	if err != nil || !slices.Equal(words, []string{"alpha", "beta word"}) {
+		t.Fatalf("words = %q, %v", words, err)
+	}
+}
+
+func TestProgressTitlesAreRedacted(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	claudeFixture(t, home, soloClaude, "tell made-up-redaction-word something")
+	fake := newFakeQdrant(t)
+	cfg := testConfig(t, fake)
+	var title string
+	if _, err := Run(context.Background(), cfg, Options{OnProgress: func(e ProgressEvent) { title = e.Result.Title }}); err != nil {
+		t.Fatal(err)
+	}
+	if title != "tell [REDACTED_SECRET] something" {
+		t.Fatalf("title = %q", title)
+	}
+}
+
+func TestEnvironmentValuesThatLookLikePathsOrAddresses(t *testing.T) {
+	existing := t.TempDir()
+	seen := map[string]struct{}{}
+	for _, value := range []string{
+		"/9j/4AAQSkZJRgABAQ==", existing, filepath.Join(existing, "not-yet.key"), "https://example.org/hook",
+		"https://someone:made-up-pass@example.org/x", "https://example.org/?key=made-up",
+	} {
+		addSecret(seen, value, nil)
+	}
+	want := []string{"/9j/4AAQSkZJRgABAQ==", "https://example.org/?key=made-up", "https://someone:made-up-pass@example.org/x", "made-up-pass"}
+	if got := slices.Sorted(maps.Keys(seen)); !slices.Equal(got, want) {
+		t.Fatalf("collected %q, want %q", got, want)
 	}
 }

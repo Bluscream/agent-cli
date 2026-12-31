@@ -53,8 +53,8 @@ type ConversationResult struct {
 	// were not sent again. Only a watch, which remembers its own writes, has any.
 	Unchanged int  `json:"unchanged_points,omitempty"`
 	Skipped   bool `json:"skipped"`
-	// Elsewhere is set when another machine published a copy of this
-	// conversation; Points then counts only what came after that copy.
+	// Elsewhere is set when another machine holds some of this conversation's
+	// turns; Points then counts only the others.
 	Elsewhere bool   `json:"elsewhere,omitempty"`
 	Error     string `json:"error,omitempty"`
 	// Removed is how many stored points were deleted (in a dry run: would be)
@@ -129,16 +129,29 @@ func Run(ctx context.Context, cfg *Config, opts Options) (*Result, error) {
 		shared: !opts.DryRun || result.PointsBefore > 0,
 	}
 	if !opts.NoRedact {
-		run.redactor = NewRedactor()
+		redactor, err := NewRedactor()
+		if err != nil {
+			return nil, err
+		}
+		run.redactor = redactor
 	}
-	store := run.store
 
+	unsaved := 0
 	for _, item := range work {
 		if err := ctx.Err(); err != nil {
-			return result, err
+			return result, errors.Join(err, run.save())
 		}
 		detail := run.ingestOne(ctx, item)
 		applyResult(result, detail)
+		if !detail.Skipped {
+			unsaved++
+		}
+		if unsaved >= saveEvery {
+			if err := run.save(); err != nil {
+				return result, err
+			}
+			unsaved = 0
+		}
 
 		if opts.OnProgress != nil {
 			opts.OnProgress(ProgressEvent{
@@ -159,7 +172,7 @@ func Run(ctx context.Context, cfg *Config, opts Options) (*Result, error) {
 	})
 
 	if !opts.DryRun {
-		if err := store.save(); err != nil {
+		if err := run.save(); err != nil {
 			return result, err
 		}
 		result.PointsAfter = remotePoints(ctx, client, cfg.Collection)
@@ -193,20 +206,33 @@ type pass struct {
 	wouldStore map[string]bool
 }
 
-// stored reports whether this machine has published points for a conversation.
+// saveEvery is how many published conversations may be lost track of, and so
+// sent again, when a long pass is killed.
+const saveEvery = 25
+
+// save writes the offsets, which a dry run leaves alone.
+func (r *pass) save() error {
+	if r.opts.DryRun {
+		return nil
+	}
+	return r.store.save()
+}
+
+// stored reports whether a conversation's points are in the collection:
+// published by this machine, or found there as another machine's copy.
 func (r *pass) stored(key string) bool {
 	if r.wouldStore[key] {
 		return true
 	}
 	record, ok := r.store.Records[key]
-	return ok && record.Collection == r.cfg.Collection && record.Points > 0
+	return ok && record.Collection == r.cfg.Collection && (record.Points > 0 || record.Elsewhere)
 }
 
 // ingestOne publishes a single conversation, reporting rather than returning
 // an error so one bad transcript cannot end the pass.
 func (r *pass) ingestOne(ctx context.Context, item workItem) ConversationResult {
 	summary := item.summary
-	out := ConversationResult{Provider: summary.Provider, ID: summary.ID, Title: summary.Title}
+	out := ConversationResult{Provider: summary.Provider, ID: summary.ID, Title: r.redactor.Redact(summary.Title)}
 	key := offsetKey(summary.Provider, summary.ID)
 	how := r.links.planFor(item, r.stored)
 	state := offsetState{UpdatedAt: summary.UpdatedAt, SizeBytes: summary.TotalSizeBytes, Variant: how.variant, Covered: how.coveredKey}
@@ -224,13 +250,15 @@ func (r *pass) ingestOne(ctx context.Context, item workItem) ConversationResult 
 	points := turnsToPoints(r.cfg, summary, turns, r.redactor)
 	how.tag(points, r.redactor)
 	if r.shared {
-		newest, err := newestElsewhere(ctx, r.client, r.cfg, summary, how.threadID)
+		foreign, err := foreignTurns(ctx, r.client, r.cfg, summary, how.threadID)
 		if err != nil {
 			out.Error = err.Error()
 			return out
 		}
-		points = after(points, newest, r.cfg.Hostname)
-		out.Elsewhere = !newest.IsZero()
+		all := len(points)
+		points = onlyHere(points, foreign, r.cfg.Hostname)
+		out.Elsewhere = len(points) < all
+		state.Elsewhere = out.Elsewhere
 	}
 	out.Points = len(points)
 
@@ -246,7 +274,7 @@ func (r *pass) ingestOne(ctx context.Context, item workItem) ConversationResult 
 		out.Removed, replaced = removed, true
 	}
 	if r.opts.DryRun {
-		r.wouldStore[key] = len(points) > 0
+		r.wouldStore[key] = len(points) > 0 || out.Elsewhere
 		out.Skipped = out.Elsewhere && len(points) == 0 && out.Removed == 0
 		return out
 	}

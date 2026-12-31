@@ -49,7 +49,10 @@ func TestRolloutRetainsFullContent(t *testing.T) {
 	if err := os.WriteFile(path, append(line, '\n'), 0600); err != nil {
 		t.Fatal(err)
 	}
-	turns, _ := readRolloutTurns(path, 0)
+	turns, _, err := readRolloutTurns(path, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(turns) != 1 || turns[0].Content != strings.TrimSpace(content) {
 		t.Fatal("message lost or truncated")
 	}
@@ -93,5 +96,29 @@ func TestConversationReadableWithoutArtifactsTable(t *testing.T) {
 	turns, err := New().ReadTurns(summaries[0])
 	if err != nil || len(turns) != 1 || turns[0].Content != "hello there" {
 		t.Fatalf("ReadTurns = %+v, %v", turns, err)
+	}
+}
+
+// A line longer than 5 MB used to end the reading there without a word.
+func TestRolloutWithAHugeLineIsReadToTheEnd(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rollout.jsonl")
+	line := func(text string) string {
+		return `{"type":"response_item","payload":{"role":"user","content":[{"type":"input_text","text":"` + text + `"}]}}` + "\n"
+	}
+	if err := os.WriteFile(path, []byte(line(strings.Repeat("x", 6<<20))+line("after")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	turns, _, err := readRolloutTurns(path, 0)
+	if err != nil || len(turns) != 2 || turns[1].Content != "after" {
+		t.Fatalf("%d turns, %v", len(turns), err)
+	}
+	if turns, _, err := readRolloutTurns(path+".gone", 0); err != nil || len(turns) != 0 {
+		t.Fatalf("missing rollout: %d turns, %v", len(turns), err)
+	}
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := readRolloutTurns(path, 0); err == nil {
+		t.Fatal("an unreadable rollout reported no error")
 	}
 }

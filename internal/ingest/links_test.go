@@ -414,7 +414,7 @@ func TestToolArgumentsJoinOnlyToolResults(t *testing.T) {
 		{provider.TurnInfo{Role: "user", Content: "hi"}, "hi"},
 	}
 	for _, c := range cases {
-		if got := pointContent(c.turn); got != c.want {
+		if got := pointContent(c.turn, nil); got != c.want {
 			t.Errorf("pointContent(%+v) = %q, want %q", c.turn, got, c.want)
 		}
 	}

@@ -31,7 +31,10 @@ func writeToolTranscript(t *testing.T) string {
 }
 
 func TestToolCallsCarryArgumentsAndTheirResults(t *testing.T) {
-	turns, records := readClaudeTurns(writeToolTranscript(t), 0)
+	turns, records, err := readClaudeTurns(writeToolTranscript(t), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if records != 9 {
 		t.Fatalf("records = %d, want 9", records)
 	}
@@ -79,7 +82,10 @@ func TestToolCallsCarryArgumentsAndTheirResults(t *testing.T) {
 // open its step with one, so each stored point is overwritten rather than
 // orphaned; and no record that had none may be numbered ahead of one that did.
 func TestEveryStepTheOldReaderFilledStillOpensWithATurn(t *testing.T) {
-	turns, _ := readClaudeTurns(writeToolTranscript(t), 0)
+	turns, _, err := readClaudeTurns(writeToolTranscript(t), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 	first := map[int]string{}
 	for _, turn := range turns {
 		if _, seen := first[turn.StepIndex]; !seen {
@@ -101,7 +107,10 @@ func TestEveryStepTheOldReaderFilledStillOpensWithATurn(t *testing.T) {
 }
 
 func TestLimitKeepsTheFirstUserTurnAndTheTail(t *testing.T) {
-	turns, _ := readClaudeTurns(writeToolTranscript(t), 2)
+	turns, _, err := readClaudeTurns(writeToolTranscript(t), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(turns) != 3 || turns[0].StepIndex != 1 || turns[1].StepIndex != 8 || turns[2].StepIndex != 9 {
 		t.Fatalf("limited turns = %+v", turns)
 	}
@@ -116,7 +125,10 @@ func TestPlainStringMessagesAreUnchanged(t *testing.T) {
 	if err := os.WriteFile(path, []byte(lines), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	turns, _ := readClaudeTurns(path, 0)
+	turns, _, err := readClaudeTurns(path, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(turns) != 3 || turns[0].Content != "hello" || turns[0].Role != "user" ||
 		turns[1].Role != "system" || !turns[2].IsHarnessError || turns[2].Content != `[Harness Error: {"status":529}]` {
 		t.Fatalf("turns = %+v", turns)

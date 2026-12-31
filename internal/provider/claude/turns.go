@@ -1,8 +1,6 @@
 package claude
 
 import (
-	"bufio"
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -223,42 +221,28 @@ func harnessErrorText(detail any) string {
 
 // readClaudeTurns returns the parsed turns and the total number of non-empty
 // transcript records seen, which is the exact message count for the summary.
-func readClaudeTurns(path string, limit int) ([]provider.TurnInfo, int) {
+func readClaudeTurns(path string, limit int) ([]provider.TurnInfo, int, error) {
 	if path == "" {
-		return nil, 0
+		return nil, 0, nil
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, 0
+		return nil, 0, err
 	}
 	defer f.Close()
 
 	builder := &turnBuilder{calls: map[string]int{}, firstUser: -1}
-	r := bufio.NewReaderSize(f, 64*1024)
-	var lineBuf bytes.Buffer
-	for {
-		part, isPrefix, err := r.ReadLine()
-		lineBuf.Write(part)
-		if err != nil {
-			break
-		}
-		if isPrefix {
-			continue
-		}
-		line := bytes.TrimSpace(lineBuf.Bytes())
-		if len(line) > 0 {
-			builder.add(line)
-		}
-		lineBuf.Reset()
+	if err := provider.EachLine(f, builder.add); err != nil {
+		return nil, 0, err
 	}
 
 	all := builder.turns
 	if limit <= 0 || len(all) <= limit {
-		return all, builder.step
+		return all, builder.step, nil
 	}
 	turns := all[len(all)-limit:]
 	if first := builder.firstUser; first >= 0 && first < len(all)-limit {
 		turns = append([]provider.TurnInfo{all[first]}, turns...)
 	}
-	return turns, builder.step
+	return turns, builder.step, nil
 }

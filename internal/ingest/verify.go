@@ -129,6 +129,10 @@ func Verify(ctx context.Context, cfg *Config, opts VerifyOptions) (*VerifyReport
 		TotalPoints:    remotePoints(ctx, client, cfg.Collection),
 	}
 	started := time.Now()
+	redactor, err := NewRedactor()
+	if err != nil {
+		return nil, err
+	}
 
 	work, links, listErrors := gatherWork(Options{Provider: opts.Provider, Since: opts.Since})
 	// Expectations follow what ingestion publishes: a host thread is expected
@@ -149,7 +153,7 @@ func Verify(ctx context.Context, cfg *Config, opts VerifyOptions) (*VerifyReport
 		}
 		local[item.summary.ID] = true
 
-		check := verifyOne(ctx, client, cfg, opts, item, links.planFor(item, stored))
+		check := verifyOne(ctx, client, cfg, opts, item, links.planFor(item, stored), redactor)
 		applyCheck(report, check)
 
 		if opts.OnProgress != nil {
@@ -195,9 +199,10 @@ func verifyOne(
 	opts VerifyOptions,
 	item workItem,
 	how plan,
+	redactor *Redactor,
 ) ConversationCheck {
 	summary := item.summary
-	check := ConversationCheck{Provider: summary.Provider, ID: summary.ID, Title: summary.Title}
+	check := ConversationCheck{Provider: summary.Provider, ID: summary.ID, Title: redactor.Redact(summary.Title)}
 
 	stored, err := client.Count(ctx, cfg.Collection, ownPoints(cfg, summary))
 	if err != nil {
@@ -214,13 +219,13 @@ func verifyOne(
 		return check
 	}
 
-	newest, err := newestElsewhere(ctx, client, cfg, summary, how.threadID)
+	foreign, err := foreignTurns(ctx, client, cfg, summary, how.threadID)
 	if err != nil {
 		check.Status = CheckError
 		check.Error = err.Error()
 		return check
 	}
-	points := after(turnsToPoints(cfg, summary, turns), newest, cfg.Hostname)
+	points := onlyHere(turnsToPoints(cfg, summary, turns, redactor), foreign, cfg.Hostname)
 	check.Expected = len(points)
 
 	switch {

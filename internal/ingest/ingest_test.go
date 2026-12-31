@@ -393,6 +393,7 @@ func testConfig(t *testing.T, fake *fakeQdrant) *Config {
 	t.Setenv(EnvQdrantURL, fake.server.URL)
 	t.Setenv(EnvCollection, "test_collection")
 	t.Setenv(EnvHostname, "test-host")
+	t.Setenv(EnvRedactWords, "made-up-redaction-word")
 	t.Setenv(EnvOffsetsFile, filepath.Join(t.TempDir(), "offsets.json"))
 
 	cfg, err := LoadConfig()

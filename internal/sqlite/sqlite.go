@@ -22,6 +22,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"agentcli.local/ai/internal/proc"
 )
 
 // timeout bounds every invocation. A database locked by a running IDE is the
@@ -134,6 +136,7 @@ func run(path string, flags []string, stmt string) (string, error) {
 
 	args := append(append([]string{}, flags...), path)
 	cmd := exec.CommandContext(ctx, Binary(), args...)
+	proc.Hide(cmd)
 	// The statement goes in on stdin, not argv: a transcript-sized UPDATE
 	// would otherwise risk the argument-length limit.
 	cmd.Stdin = strings.NewReader(stmt)

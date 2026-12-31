@@ -262,6 +262,8 @@ ai ingest status               # destination health and local offset state
 | `AI_INGEST_COLLECTION` | Collection name (default `ai_history`). |
 | `AI_INGEST_QDRANT_API_KEY` | Sent as the `api-key` header when set. |
 | `AI_INGEST_HOSTNAME` | Recorded on each point; defaults to the system hostname. |
+| `AI_INGEST_REDACT_FILE` | Words file to use instead of `~/.config/agent-cli/redact.words`. |
+| `AI_INGEST_REDACT_WORDS` | Further words, separated by commas. |
 | `AI_INGEST_OFFSETS` | Offset store path (default `~/.cache/agent-cli/ingest-offsets.json`, on Windows `%LOCALAPPDATA%\agent-cli\ingest-offsets.json`). |
 
 On a systemd machine these belong in `~/.config/environment.d/`, and
@@ -300,8 +302,14 @@ T3's copy holds the commands.
 Several machines can publish into one collection: every removal (`--cleanup`
 included) is restricted to points carrying this machine's hostname. A
 conversation copied from another machine that already published it stays that
-machine's; only turns later than its last one are added here. So keep
-`AI_INGEST_HOSTNAME` as it is once a machine has published.
+machine's; this one adds the turns the other does not hold, also when both
+continued it. So keep `AI_INGEST_HOSTNAME` as it is once a machine has
+published.
+
+**Nothing is published without redaction words.** List names and secrets one
+per line in `~/.config/agent-cli/redact.words` (UTF-8, `#` for comments); when
+the file is missing, empty or unreadable, `ai ingest` stops with an error.
+`--no-redact` switches redaction off altogether.
 
 **Points are payload-only — no embeddings are computed and no vectors are
 stored.** Search the result with Qdrant's payload filters (`content` and

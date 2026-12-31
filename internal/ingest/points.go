@@ -89,7 +89,7 @@ func turnsToPoints(cfg *Config, summary provider.ConversationSummary, turns []pr
 	}
 
 	for _, turn := range turns {
-		content := pointContent(turn)
+		content := pointContent(turn, r)
 		thinking := strings.TrimSpace(turn.Thinking)
 		if content == "" && thinking == "" {
 			continue
@@ -132,12 +132,12 @@ func turnsToPoints(cfg *Config, summary provider.ConversationSummary, turns []pr
 // output: "which command printed this" is the search this collection exists
 // for. A call recorded separately from its result (role assistant) is left as
 // it was.
-func pointContent(turn provider.TurnInfo) string {
+func pointContent(turn provider.TurnInfo, r *Redactor) string {
 	content := strings.TrimSpace(turn.Content)
 	if turn.Role != "tool" || len(turn.ToolArguments) == 0 {
 		return content
 	}
-	return strings.TrimSpace(string(turn.ToolArguments) + "\n" + content)
+	return strings.TrimSpace(r.redactJSON(string(turn.ToolArguments)) + "\n" + content)
 }
 
 // timestamp formats a turn's time, falling back to the conversation's last
