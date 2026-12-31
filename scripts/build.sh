@@ -17,7 +17,7 @@ Environment:
   BINDIR        Install directory (default: ${PREFIX:-$HOME/.local}/bin)
   WINBINDIR     ai.exe install directory, skipped if absent
                 (default: /run/media/system/Data/Scripts)
-  GOTOOLCHAIN   Go toolchain (default: go1.26.11)
+  GOTOOLCHAIN   Go toolchain (default: go1.26.12)
   VERSION       Override version (default: git describe, including dirty state)
 
 Logs: bin/build-logs/ (one log per step, plus summary.txt)
@@ -39,7 +39,7 @@ cd "$root"
 for dependency in go git python3 sqlite3 timeout install; do
   command -v "$dependency" >/dev/null || { printf 'Missing dependency: %s\n' "$dependency" >&2; exit 1; }
 done
-export GOTOOLCHAIN=${GOTOOLCHAIN:-go1.26.11}
+export GOTOOLCHAIN=${GOTOOLCHAIN:-go1.26.12}
 log_dir="$root/bin/build-logs"
 mkdir -p "$log_dir"
 summary="$log_dir/summary.txt"

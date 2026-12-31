@@ -392,7 +392,7 @@ Windows it reads each provider's data under `%USERPROFILE%`, i.e. the Windows
 installs; process status (`ai status`) relies on Linux `/proc` and reports
 nothing there, and the Codex and T3 providers need `sqlite3.exe` on PATH or beside `ai.exe`.
 
-Go toolchain is pinned to `go1.26.11`; first use may download it and analysis tools.
+Go toolchain is pinned to `go1.26.12`; first use may download it and analysis tools.
 Use `BINDIR` to choose the install directory and `VERSION` to override the Git
 revision label. Logs and `summary.txt` are under `bin/build-logs/`. Failed checks
 leave the installed executable untouched. These automated gates complement the
