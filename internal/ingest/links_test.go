@@ -466,3 +466,23 @@ func TestWatchIgnoresWritesBesideTheDatabase(t *testing.T) {
 		t.Fatal("a database write did not start a pass")
 	}
 }
+
+// The Codex reader leaves out tool calls, so letting its transcript cover a
+// thread removed the commands from the collection.
+func TestCodexSessionDoesNotReplaceTheThread(t *testing.T) {
+	links := &sessionLinks{byHost: map[string][]provider.LinkedSession{
+		offsetKey("t3", dupThread): {
+			{Provider: "codex", SessionID: "codex-session", HostID: dupThread},
+			{Provider: "claude", SessionID: dupSession, HostID: dupThread},
+		},
+	}}
+	host, err := provider.Get("t3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := workItem{provider: host, summary: provider.ConversationSummary{Provider: "t3", ID: dupThread}}
+	how := links.planFor(item, func(string) bool { return true })
+	if len(how.covered) != 1 || how.covered[0].Provider != "claude" {
+		t.Fatalf("covered = %+v, want only the claude session", how.covered)
+	}
+}

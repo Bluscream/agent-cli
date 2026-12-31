@@ -30,6 +30,13 @@ var readerVersions = map[string]string{
 	"t3":     "r2", // t3_thread_id on its own points
 }
 
+// partialReaders are providers whose reader leaves out part of what a session
+// did, so their transcripts must not replace the host's record of it. The
+// messages are then stored twice, which costs less than losing the rest.
+var partialReaders = map[string]bool{
+	"codex": true, // tool calls and their output are not read
+}
+
 // hostLink is a linked session together with the provider hosting it.
 type hostLink struct {
 	provider.LinkedSession
@@ -157,7 +164,7 @@ func (l *sessionLinks) planFor(item workItem, stored func(key string) bool) plan
 	var keys []string
 	for _, session := range l.byHost[key] {
 		native := offsetKey(session.Provider, session.SessionID)
-		if stored(native) {
+		if stored(native) && !partialReaders[session.Provider] {
 			p.covered = append(p.covered, session)
 			keys = append(keys, session.Provider+":"+session.SessionID)
 		}

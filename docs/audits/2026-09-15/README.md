@@ -194,6 +194,7 @@ The Pi and the Windows PC keep their T3 agents' transcripts in `~/.claude_cpa` a
 - Windows: Claude Desktop's and Antigravity's data are read from `%APPDATA%`; the redactor drops the computer name from the account name, which otherwise never matched; `sqlite3.exe`'s line endings are normalised; a drive in a `file://` workspace is stored as a path.
 - Transcripts copied between machines: the PC's Windows T3 database was merged with Bazzite's, so 120 of its 523 threads and 35 Claude sessions were already stored under the other hostname and would have been taken over. `newestElsewhere` and `after` (`internal/ingest/shared.go`) leave them alone and add only later turns, with the hostname in their point ids; `verify` counts this machine's points and expects the same. `TestCopiedTranscriptStaysWithTheMachineThatPublishedIt`, `TestContinuedCopyAddsOnlyItsLaterTurns`. Not handled: a copy going back and forth between two machines that both continue it.
 - A Codex home whose state database has no `threads` table lists nothing instead of failing the provider. `sqlite3` is also looked for beside the executable.
+- Codex sessions no longer replace T3's copy of a thread (`partialReaders`): the Codex reader skips tool calls, and on the NAS the replacement would have dropped 30 stored commands and 53 messages found nowhere else. Reading Codex tool calls is the remaining work; then the entry goes. `TestCodexSessionDoesNotReplaceTheThread`.
 - `scripts/build.sh` also builds `bin/ai-arm64`.
 
 ## Remaining work, in order

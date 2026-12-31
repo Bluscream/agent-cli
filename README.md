@@ -293,7 +293,9 @@ on that field returns a whole thread whichever provider each part came from.
 outside T3 simply keeps being published. When a transcript starts covering
 part of a thread T3 already published, T3's stored points for that thread are
 replaced; `ai ingest --dry-run` lists them as `would remove` first. The same
-rule covers Codex and Antigravity sessions wherever their ids match.
+rule covers Antigravity sessions wherever their ids match. Codex sessions are
+published beside T3's copy instead: their tool calls are not read yet, so only
+T3's copy holds the commands.
 
 Several machines can publish into one collection: every removal (`--cleanup`
 included) is restricted to points carrying this machine's hostname. A
