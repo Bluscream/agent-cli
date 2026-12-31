@@ -136,18 +136,22 @@ func jsonEscapedASCII(s string) string {
 }
 
 func scanUserIdentity(seen map[string]struct{}) {
-	u, err := user.Current()
-	if err != nil {
+	if u, err := user.Current(); err == nil {
+		addIdentity(seen, u.Username, u.Name)
+	}
+}
+
+// addIdentity records an account's login and the parts of the person's name.
+// The root account belongs to nobody: its "name" is a description such as
+// "Console and webGui login account", whose words are in every other text.
+func addIdentity(seen map[string]struct{}, username, fullName string) {
+	login := loginName(username)
+	if login == "root" {
 		return
 	}
-	if name := loginName(u.Username); len(name) >= 3 && name != "root" {
-		seen[name] = struct{}{}
-	}
-	if u.Name != "" && len(u.Name) >= 3 {
-		for _, part := range strings.Fields(u.Name) {
-			if len(part) >= 3 {
-				seen[part] = struct{}{}
-			}
+	for _, part := range append([]string{login}, strings.Fields(fullName)...) {
+		if len(part) >= 3 {
+			seen[part] = struct{}{}
 		}
 	}
 }

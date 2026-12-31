@@ -208,6 +208,7 @@ Audited range `b3d44b9..81d5805`. `newestElsewhere` and `after`, described above
 - Redaction: tool arguments are redacted as decoded strings, secrets also match in their JSON-escaped forms, values of secret variables that look like a path or address are judged by what they are, and titles in the log are redacted. No words means no publishing. `verify --deep` compares with redacted text.
 - Offsets are saved every 25 conversations and when a pass is stopped. Existing payload indexes are not created again by every pass.
 - `sqlite3` opens no console window on Windows; linked `projects` directories are read and watched. Both are untested on Windows itself.
+- The description of the root account is no longer taken for a person's name: on the NAS it had removed "and", "login" and "account" from every chat published since November. `TestRootAccountDescriptionIsNotAName`. Stored points keep the gaps until they are published again.
 - Not covered: a token pattern directly after an escaped line break in a tool's output (not in its arguments).
 
 ## Remaining work, in order

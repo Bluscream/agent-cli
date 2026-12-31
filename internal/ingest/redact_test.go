@@ -196,3 +196,16 @@ func TestEnvironmentValuesThatLookLikePathsOrAddresses(t *testing.T) {
 		t.Fatalf("collected %q, want %q", got, want)
 	}
 }
+
+// On Unraid this removed "and", "login" and "account" from every chat.
+func TestRootAccountDescriptionIsNotAName(t *testing.T) {
+	seen := map[string]struct{}{}
+	addIdentity(seen, "root", "Console and webGui login account")
+	if len(seen) != 0 {
+		t.Errorf("collected %v from the root account", seen)
+	}
+	addIdentity(seen, `PC\someone`, "Made Up Person")
+	if got, want := slices.Sorted(maps.Keys(seen)), []string{"Made", "Person", "someone"}; !slices.Equal(got, want) {
+		t.Errorf("collected %q, want %q", got, want)
+	}
+}
